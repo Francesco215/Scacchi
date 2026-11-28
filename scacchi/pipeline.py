@@ -185,17 +185,18 @@ def build_optimizer(model: nnx.Module, config: Config) -> nnx.Optimizer:
         transforms.append(optax.clip_by_global_norm(config.training.grad_clip_norm))
 
     learning_rate: float | optax.Schedule = config.training.learning_rate
-    muon_lr: float | optax.Schedule = 5e-3
+    multiplier = getattr(config.training, "muon_lr_multiplier", None)
+    muon_lr: float | optax.Schedule = 5e-3 if multiplier is None else multiplier * config.training.learning_rate
     if config.training.lr_decay_after_iters is not None and config.training.lr_decay_factor != 1.0:
         rows_per_iteration = max(1, config.selfplay.batch_size * config.selfplay.max_num_steps)
         updates_per_iteration = max(1, rows_per_iteration // config.training.batch_size)
-        if getattr(config.training, "symmetry_rot180", False):
+        if getattr(config.training, "symmetry_rot180", False) or getattr(config.training, "symmetry_d4", False):
             updates_per_iteration *= max(1, int(getattr(config.training, "symmetry_epochs", 1)))
         if config.training.max_updates_per_iter is not None:
             updates_per_iteration = min(updates_per_iteration, config.training.max_updates_per_iter)
         boundary = config.training.lr_decay_after_iters * updates_per_iteration
         learning_rate = optax.piecewise_constant_schedule(config.training.learning_rate, {boundary: config.training.lr_decay_factor})
-        muon_lr = optax.piecewise_constant_schedule(5e-3, {boundary: config.training.lr_decay_factor})
+        muon_lr = optax.piecewise_constant_schedule(muon_lr, {boundary: config.training.lr_decay_factor})
 
     transforms.append(
         _batched_muon(
@@ -331,6 +332,68 @@ def _apply_hex_rot180(minibatch: Sample, flip: jax.Array, cells: int) -> Sample:
     )
 
 
+def _d4_action_tables(side: int) -> tuple[jax.Array, jax.Array]:
+    """Return (perm, inv_perm) int32 tables of shape [8, side*side] for the D_4 dihedral group.
+
+    ``perm[g, dst] = src`` maps each output cell ``dst`` to the source cell ``src`` it reads from.
+    ``inv_perm[g, src] = dst`` maps a source action index ``src`` to its transformed cell ``dst``.
+    """
+    import numpy as np
+
+    grid = np.arange(side * side, dtype=np.int32).reshape(side, side)
+    perms = []
+    inv_perms = []
+    for g in range(8):
+        t = np.rot90(grid, k=(g & 3))
+        if g >= 4:
+            t = np.fliplr(t)
+        p = t.reshape(-1)
+        perms.append(p)
+        inv_perms.append(np.argsort(p).astype(np.int32))
+    return jnp.asarray(np.stack(perms, axis=0)), jnp.asarray(np.stack(inv_perms, axis=0))
+
+
+def _apply_d4_symmetry(minibatch: Sample, sym_id: jax.Array, side: int) -> Sample:
+    """Apply exact D_4 dihedral board & action symmetries per row (preserving any pass action)."""
+    cells = side * side
+    perm, inv_perm = _d4_action_tables(side)
+    gather_idx = perm[sym_id]  # [B, cells]
+
+    def transform_action_vec(arr: jax.Array | None) -> jax.Array | None:
+        if arr is None:
+            return None
+        board_part = jnp.take_along_axis(arr[:, :cells], gather_idx, axis=1)
+        if arr.shape[1] == cells:
+            return board_part
+        return jnp.concatenate([board_part, arr[:, cells:]], axis=1)
+
+    b, h, w, c = minibatch.obs.shape
+    obs_flat = minibatch.obs.reshape((b, cells, c))
+    obs_sym = jnp.take_along_axis(obs_flat, gather_idx[:, :, None], axis=1).reshape((b, h, w, c))
+
+    bq = minibatch.beta_Q_target
+    bq_board = jnp.take_along_axis(bq[:, :cells, :], gather_idx[:, :, None], axis=1)
+    bq_sym = bq_board if bq.shape[1] == cells else jnp.concatenate([bq_board, bq[:, cells:, :]], axis=1)
+
+    pa = minibatch.played_action
+    pa_sym = jnp.where(pa < cells, inv_perm[sym_id, jnp.minimum(pa, cells - 1)], pa)
+    return minibatch._replace(
+        obs=obs_sym,
+        policy_tgt=transform_action_vec(minibatch.policy_tgt),
+        played_action=pa_sym,
+        policy_mask=transform_action_vec(minibatch.policy_mask),
+        beta_Q_target=bq_sym,
+        q_supervised_pair_mask=transform_action_vec(minibatch.q_supervised_pair_mask),
+        q_pair_weight=transform_action_vec(minibatch.q_pair_weight),
+        q_positive_evidence_action_mask=transform_action_vec(minibatch.q_positive_evidence_action_mask),
+        q_positive_policy_action_mask=transform_action_vec(minibatch.q_positive_policy_action_mask),
+        q_target_kind=transform_action_vec(minibatch.q_target_kind),
+        q_target_weight=transform_action_vec(minibatch.q_target_weight),
+        q_target_outcome=transform_action_vec(minibatch.q_target_outcome),
+        q_target_distance=transform_action_vec(minibatch.q_target_distance),
+    )
+
+
 def _train_minibatches_fast(
     model: nnx.Module,
     optimizer: nnx.Optimizer,
@@ -339,11 +402,14 @@ def _train_minibatches_fast(
     config: Config,
     num_actions: int,
 ) -> TrainMetrics:
-    """Lazy per-step gather + optional complementary Z_2 rot180 epochs + last-step-only diagnostics."""
+    """Lazy per-step gather + optional Z_2 (Hex) or D_4 (Go) symmetry epochs + last-step-only diagnostics."""
     batch_size, num_steps = samples.obs.shape[:2]
     total_rows = batch_size * num_steps
     train_bs = int(config.training.batch_size)
-    use_sym = bool(getattr(config.training, "symmetry_rot180", False)) and getattr(config.env, "id", None) == "hex"
+    env_id = str(getattr(config.env, "id", "") or "")
+    use_d4 = bool(getattr(config.training, "symmetry_d4", False)) and (env_id == "go" or env_id.startswith("go_"))
+    use_rot180 = (not use_d4) and bool(getattr(config.training, "symmetry_rot180", False)) and env_id == "hex"
+    use_sym = use_d4 or use_rot180
     epochs = max(1, int(getattr(config.training, "symmetry_epochs", 1))) if use_sym else 1
     updates_per_epoch = total_rows // train_bs
     if updates_per_epoch < 1:
@@ -354,34 +420,45 @@ def _train_minibatches_fast(
         samples,
     )
 
-    flip_key, perm_root = jax.random.split(rng_key)
-    base_flip = jax.random.bernoulli(flip_key, 0.5, (total_rows,))
+    if use_d4:
+        sym_key, stride_key, perm_root = jax.random.split(rng_key, 3)
+        base_sym = jax.random.randint(sym_key, (total_rows,), 0, 8, dtype=jnp.int32)
+        sym_stride = 2 * jax.random.randint(stride_key, (total_rows,), 0, 4, dtype=jnp.int32) + 1
+    else:
+        sym_key, perm_root = jax.random.split(rng_key)
+        base_flip = jax.random.bernoulli(sym_key, 0.5, (total_rows,))
     epoch_keys = jax.random.split(perm_root, epochs)
     ix_list = []
-    fl_list = []
+    sym_list = []
     rows_used = updates_per_epoch * train_bs
     for ep in range(epochs):
         perm = jax.random.permutation(epoch_keys[ep], total_rows)[:rows_used]
         ep_ix = perm.reshape((updates_per_epoch, train_bs))
-        # Alternate base_flip and ~base_flip across consecutive epochs so 2 epochs visit
-        # every searched position once in each exact 180-degree orientation!
-        ep_fl = (base_flip[perm] if (ep % 2 == 0) else ~base_flip[perm]).reshape((updates_per_epoch, train_bs))
+        if use_d4:
+            # Odd stride (coprime to 8) guarantees up to 8 strictly distinct random D_4 orientations per row!
+            ep_sym = ((base_sym[perm] + ep * sym_stride[perm]) & 7).reshape((updates_per_epoch, train_bs))
+        else:
+            # Alternate base_flip and ~base_flip across consecutive epochs so 2 epochs visit
+            # every searched position once in each exact 180-degree orientation!
+            ep_sym = (base_flip[perm] if (ep % 2 == 0) else ~base_flip[perm]).reshape((updates_per_epoch, train_bs))
         ix_list.append(ep_ix)
-        fl_list.append(ep_fl)
+        sym_list.append(ep_sym)
 
     all_ixs = jnp.concatenate(ix_list, axis=0)
-    all_flips = jnp.concatenate(fl_list, axis=0)
+    all_syms = jnp.concatenate(sym_list, axis=0)
     if config.training.max_updates_per_iter is not None:
         cap = min(all_ixs.shape[0], int(config.training.max_updates_per_iter))
         all_ixs = all_ixs[:cap]
-        all_flips = all_flips[:cap]
+        all_syms = all_syms[:cap]
     num_updates = int(all_ixs.shape[0])
-    cells = num_actions - 1
+    side = int(samples.obs.shape[2])
 
-    def gather_batch(ixs: jax.Array, flips: jax.Array) -> Sample:
+    def gather_batch(ixs: jax.Array, syms: jax.Array) -> Sample:
         mb = jax.tree.map(lambda x: x[ixs] if isinstance(x, jax.Array) else x, flat_samples)
-        if use_sym:
-            mb = _apply_hex_rot180(mb, flips, cells)
+        if use_d4:
+            mb = _apply_d4_symmetry(mb, syms, side)
+        elif use_rot180:
+            mb = _apply_hex_rot180(mb, syms, num_actions - 1)
         return mb
 
     last_only = (
@@ -391,26 +468,26 @@ def _train_minibatches_fast(
     )
     if not last_only:
         @nnx.scan(in_axes=(nnx.Carry, 0, 0), out_axes=(nnx.Carry, 0))
-        def full_scan_step(state, ixs, flips):
+        def full_scan_step(state, ixs, syms):
             m, opt = state
-            mb = gather_batch(ixs, flips)
+            mb = gather_batch(ixs, syms)
             met = train(m, opt, mb, config)
             return (m, opt), met
 
-        _, metrics = full_scan_step((model, optimizer), all_ixs, all_flips)
+        _, metrics = full_scan_step((model, optimizer), all_ixs, all_syms)
         return metrics
 
     @nnx.scan(in_axes=(nnx.Carry, 0, 0), out_axes=(nnx.Carry, 0))
-    def fast_scan_step(state, ixs, flips):
+    def fast_scan_step(state, ixs, syms):
         m, opt = state
-        mb = gather_batch(ixs, flips)
+        mb = gather_batch(ixs, syms)
         losses = train_binned_fast(m, opt, mb, config)
         return (m, opt), losses
 
     _, (p_losses, v_losses, q_losses) = fast_scan_step(
-        (model, optimizer), all_ixs[:-1], all_flips[:-1]
+        (model, optimizer), all_ixs[:-1], all_syms[:-1]
     )
-    last_mb = gather_batch(all_ixs[-1], all_flips[-1])
+    last_mb = gather_batch(all_ixs[-1], all_syms[-1])
     last_m = train(model, optimizer, last_mb, config)
 
     u_f = jnp.asarray(float(num_updates), dtype=last_m.policy_loss.dtype)
@@ -445,6 +522,7 @@ def make_training_iteration(env, config, parallel: BatchParallel | None = None):
         and (
             bool(getattr(config.training, "lazy_minibatches", False))
             or bool(getattr(config.training, "symmetry_rot180", False))
+            or bool(getattr(config.training, "symmetry_d4", False))
             or bool(getattr(config.training, "last_step_diagnostics_only", False))
         )
     )

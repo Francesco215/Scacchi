@@ -1052,6 +1052,14 @@ class AZKataConvBinnedNet(nnx.Module):
         )
 
 
+def _kata_projection(x, weight, precision, key, projection):
+    if precision == "bf16":
+        return jnp.matmul(x, weight.astype(x.dtype), preferred_element_type=x.dtype)
+    from .native_binned.kata_tf_train_linear import training_linear
+    projection_key = jax.random.fold_in(key, projection) if key is not None else None
+    return training_linear(x, weight, projection_key, precision)
+
+
 class KataRoPEAttention(nnx.Module):
     """2026 KataGo Multi-Head Self-Attention with QK-Norm and per-head 2D Learnable RoPE."""
 
@@ -1123,15 +1131,22 @@ class KataRoPEAttention(nnx.Module):
         t0, t1 = t[..., :half], t[..., half:]
         return jnp.concatenate([t0 * cos - t1 * sin, t0 * sin + t1 * cos], axis=-1)
 
-    def __call__(self, x: jax.Array, s_x: jax.Array, s_y: jax.Array) -> jax.Array:
+    def __call__(self, x, s_x, s_y, *, precision="bf16", key=None, fused_attention=False):
         b, s, c = x.shape
         xn = self.norm(x)
         # Fuse Q, K, V projections into a single matmul while keeping separate params for Muon.
         w_qkv = jnp.concatenate(
             [self.q_proj.kernel[...], self.k_proj.kernel[...], self.v_proj.kernel[...]],
             axis=-1,
-        ).astype(xn.dtype)
-        qkv = jnp.matmul(xn, w_qkv, preferred_element_type=xn.dtype)
+        )
+        qkv = _kata_projection(xn, w_qkv, precision, key, 0)
+        if fused_attention and self.qk_norm:
+            from .native_binned.kata_rotary_attention import rotary_attention
+            affine = jnp.stack([self.q_norm.scale[...], self.q_norm.bias[...],
+                                self.k_norm.scale[...], self.k_norm.bias[...]])
+            attended = rotary_attention(qkv.reshape(b, s, 3, self.num_heads, self.head_dim),
+                                        affine, self.rope_freqs[...], self.height, self.width, self.q_norm.eps)
+            return _kata_projection(attended.reshape(b, s, c), self.out_proj.kernel[...], precision, key, 1)
         q, k, v = jnp.split(qkv, 3, axis=-1)
         q = q.reshape((b, s, self.num_heads, self.head_dim))
         k = k.reshape((b, s, self.num_heads, self.head_dim))
@@ -1155,10 +1170,14 @@ class KataRoPEAttention(nnx.Module):
             and self.head_dim % 8 == 0
             and s % 2 == 0
         )
-        attn_out = jax.nn.dot_product_attention(
-            q, k, v, implementation="cudnn" if use_cudnn else None
-        )
-        return self.out_proj(attn_out.reshape((b, s, c)))
+        if fused_attention:
+            from .native_binned.kata_attention import training_attention
+            attn_out = training_attention(q, k, v)
+        else:
+            attn_out = jax.nn.dot_product_attention(
+                q, k, v, implementation="cudnn" if use_cudnn else None
+            )
+        return _kata_projection(attn_out.reshape((b, s, c)), self.out_proj.kernel[...], precision, key, 1)
 
 
 class KataSwiGLU(nnx.Module):
@@ -1185,16 +1204,19 @@ class KataSwiGLU(nnx.Module):
             ffn_channels, channels, use_bias=False, dtype=dtype, kernel_init=out_init, rngs=rngs
         )
 
-    def __call__(self, x: jax.Array) -> jax.Array:
+    def __call__(self, x, *, precision="bf16", key=None):
         xn = self.norm(x)
         # Fuse W_gate and W_up into a single matmul while keeping separate params for Muon.
         w_gu = jnp.concatenate(
             [self.w_gate.kernel[...], self.w_up.kernel[...]],
             axis=-1,
-        ).astype(xn.dtype)
-        gu = jnp.matmul(xn, w_gu, preferred_element_type=xn.dtype)
+        )
+        gu = _kata_projection(xn, w_gu, precision, key, 2)
+        if precision == "int8" and gu.dtype == jnp.bfloat16 and gu.shape[-1] == 1024 and gu.size:
+            from .native_binned.kata_int8_swiglu import swiglu_down
+            return swiglu_down(gu, self.w_down.kernel[...], jax.random.fold_in(key, 3))
         g, u = jnp.split(gu, 2, axis=-1)
-        return self.w_down(jax.nn.silu(g) * u)
+        return _kata_projection(jax.nn.silu(g) * u, self.w_down.kernel[...], precision, key, 3)
 
 
 class KataNestedBottleneckTransformerBlock(nnx.Module):
@@ -1267,20 +1289,18 @@ class KataNestedBottleneckTransformerBlock(nnx.Module):
             self.norm_out = None
             self.proj_out = None
 
-    def __call__(self, x: jax.Array, s_x: jax.Array, s_y: jax.Array) -> jax.Array:
-        if not self.use_bottleneck:
-            h = x
-            for attn, ffn in zip(self.attns, self.ffns):
-                h = h + attn(h, s_x, s_y)
-                h = h + ffn(h)
-            return h
-        assert self.norm_in is not None and self.proj_in is not None
-        assert self.norm_out is not None and self.proj_out is not None
-        h = self.proj_in(jax.nn.silu(self.norm_in(x)))
-        for attn, ffn in zip(self.attns, self.ffns):
-            h = h + attn(h, s_x, s_y)
-            h = h + ffn(h)
-        return x + self.proj_out(jax.nn.silu(self.norm_out(h)))
+    def __call__(self, x, s_x, s_y, *, attn_precision="bf16", ffn_precision="bf16",
+                 key=None, fused_attention=False):
+        h = x
+        if self.use_bottleneck:
+            h = self.proj_in(jax.nn.silu(self.norm_in(x)))
+        for index, (attn, ffn) in enumerate(zip(self.attns, self.ffns)):
+            inner_key = jax.random.fold_in(key, index) if key is not None else None
+            h = h + attn(h, s_x, s_y, precision=attn_precision, key=inner_key, fused_attention=fused_attention)
+            h = h + ffn(h, precision=ffn_precision, key=inner_key)
+        if self.use_bottleneck:
+            return x + self.proj_out(jax.nn.silu(self.norm_out(h)))
+        return h
 
 
 class AZKataTransformerBinnedNet(nnx.Module):
@@ -1302,6 +1322,7 @@ class AZKataTransformerBinnedNet(nnx.Module):
         bins: BinConfig,
         dtype=jnp.bfloat16,
         fp8_training: bool = False,
+        training_kernel: str = "xla",
         canonicalize_hex_color: bool = True,
         rngs: nnx.Rngs,
     ):
@@ -1315,6 +1336,9 @@ class AZKataTransformerBinnedNet(nnx.Module):
         self.bins = bins
         self.dtype = dtype
         self.fp8_training = bool(fp8_training)
+        self.training_kernel = training_kernel
+        if training_kernel == "nvfp4_ffn_l3" and num_blocks != 4:
+            raise ValueError("nvfp4_ffn_l3 requires four transformer blocks")
         self.canonicalize_hex_color = bool(canonicalize_hex_color)
         use_canon = (
             self.canonicalize_hex_color
@@ -1332,6 +1356,18 @@ class AZKataTransformerBinnedNet(nnx.Module):
             ffn_ch = int(round(mid_ch * 2.5)) if int(inner_blocks) == 1 else int(round(num_channels * 1.25))
         else:
             ffn_ch = int(ffn_channels)
+
+        if training_kernel != "xla" and (
+            dtype != jnp.bfloat16 or height * width > 128 or mid_ch != 32 * num_heads
+        ):
+            raise ValueError("The fused training kernels require BF16, head dimension 32 and at most 128 positions")
+        if training_kernel in {"int8", "int8_switchback", "nvfp4", "mxfp8", "nvfp4_ffn_l3"} and ffn_ch % 32:
+            raise ValueError("Quantized training requires an FFN width divisible by 32")
+        if training_kernel == "persistent_bf16" and (
+            (height, width, num_channels, mid_ch, num_heads, ffn_ch, inner_blocks) != (9, 9, 192, 192, 6, 512, 1)
+            or not qk_norm or not 1 <= num_blocks <= 4
+        ):
+            raise ValueError("persistent_bf16 requires 1..4 flat Go9 C192 H6 FFN512 blocks with QK norm")
 
         self.conv = nnx.Conv(
             stem_in, num_channels, kernel_size=(3, 3), padding="SAME", use_bias=True, dtype=dtype, rngs=rngs
@@ -1363,24 +1399,62 @@ class AZKataTransformerBinnedNet(nnx.Module):
             num_channels, bins, v_channels=48, hidden_dim=128, dtype=dtype, rngs=rngs
         )
 
+    def _persistent_trunk(self, seq, s_x, s_y):
+        from .native_binned.kata_persistent import persistent_trunk
+
+        weights, affine, qk_affine, trig = [], [], [], []
+        for block in self.blocks:
+            attention, ffn = block.attns[0], block.ffns[0]
+            qkv = jnp.concatenate([p.kernel[...] for p in (attention.q_proj, attention.k_proj,
+                                                            attention.v_proj)], axis=1)
+            gate_up = jnp.concatenate([ffn.w_gate.kernel[...], ffn.w_up.kernel[...]], axis=1)
+            matrices = (qkv, attention.out_proj.kernel[...], gate_up, ffn.w_down.kernel[...])
+            weights.append(jnp.concatenate([w.reshape(-1) for w in matrices]).astype(seq.dtype))
+            affine.append(jnp.stack([attention.norm.scale[...], attention.norm.bias[...],
+                                     ffn.norm.scale[...], ffn.norm.bias[...]]))
+            qk_affine.append(jnp.stack([attention.q_norm.scale[...], attention.q_norm.bias[...],
+                                        attention.k_norm.scale[...], attention.k_norm.bias[...]]))
+            freqs = attention.rope_freqs[...]
+            angle = s_x[:, None, None] * freqs[..., 0] + s_y[:, None, None] * freqs[..., 1]
+            trig.append(jnp.stack((jnp.cos(angle), jnp.sin(angle)), axis=-1).astype(seq.dtype))
+        return persistent_trunk(seq, jnp.stack(weights), jnp.stack(affine), jnp.stack(qk_affine), jnp.stack(trig))
+
     def _forward_chunk(
-        self, x: jax.Array, s_x: jax.Array, s_y: jax.Array, *, train: bool = False
+        self, x: jax.Array, s_x: jax.Array, s_y: jax.Array, *, train: bool = False, training_key=None
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        del train
         x_in, is_white = _canonicalize_hex_obs(
             x, enabled=self.canonicalize_hex_color, num_actions=self.num_actions
         )
         h = self.conv(x_in.astype(self.dtype))
         b, hh, ww, c = h.shape
         seq = h.reshape((b, hh * ww, c))
-        for block in self.blocks:
-            seq = block(seq, s_x, s_y)
+        kernel = self.training_kernel if train else "xla"
+        if kernel != "xla" and jax.default_backend() != "gpu":
+            raise RuntimeError(f"transformer_training_kernel={kernel} requires a CUDA GPU")
+        if kernel in {"int8", "nvfp4", "mxfp8", "nvfp4_ffn_l3"} and training_key is None:
+            raise ValueError("Quantized training requires a per-update training_key")
+        if kernel == "persistent_bf16":
+            seq = self._persistent_trunk(seq, s_x, s_y)
+        else:
+            seq = self._apply_blocks(seq, s_x, s_y, kernel, training_key)
         h = jax.nn.silu(self.final_norm(seq)).reshape((b, hh, ww, c))
         logits, q_logits = self.policy_q_head(h, is_white=is_white)
         v_logits = self.value_head(h)
         return logits, v_logits, q_logits
 
-    def __call__(self, x: jax.Array, *, train: bool) -> binned.BinnedOutput:
+    def _apply_blocks(self, seq, s_x, s_y, kernel, training_key):
+        for index, block in enumerate(self.blocks):
+            if kernel == "nvfp4_ffn_l3":
+                attn_precision = "mxfp8"
+                ffn_precision = "nvfp4" if index < 3 else "mxfp8"
+            else:
+                attn_precision = ffn_precision = kernel if kernel in {"int8", "int8_switchback", "nvfp4", "mxfp8"} else "bf16"
+            block_key = jax.random.fold_in(training_key, index) if training_key is not None else None
+            seq = block(seq, s_x, s_y, attn_precision=attn_precision, ffn_precision=ffn_precision,
+                        key=block_key, fused_attention=kernel != "xla")
+        return seq
+
+    def __call__(self, x: jax.Array, *, train: bool, training_key=None) -> binned.BinnedOutput:
         hh, ww = x.shape[1], x.shape[2]
         idx = jnp.arange(hh * ww, dtype=jnp.int32)
         s_y = (idx // ww).astype(jnp.float32) - 0.5 * (hh - 1)
@@ -1398,7 +1472,7 @@ class AZKataTransformerBinnedNet(nnx.Module):
             v_logits = v_c.reshape((batch, self.bins.count))
             q_logits = q_c.reshape((batch, self.num_actions, self.bins.count))
         else:
-            logits, v_logits, q_logits = self._forward_chunk(x, s_x, s_y, train=train)
+            logits, v_logits, q_logits = self._forward_chunk(x, s_x, s_y, train=train, training_key=training_key)
 
         return binned.BinnedOutput(
             logits.astype(jnp.float32),
@@ -2306,6 +2380,7 @@ def build_model(
             inner_blocks=int(getattr(config.model, "transformer_inner_blocks", 2)),
             qk_norm=bool(getattr(config.model, "transformer_qk_norm", True)),
             infer_chunk_size=int(getattr(config.model, "transformer_infer_chunk_size", 512)),
+            training_kernel=getattr(config.model, "transformer_training_kernel", "xla"),
             bins=config.model.bins,
             dtype=compute_dtype,
             fp8_training=bool(getattr(config.model, "fp8_training", False)),
