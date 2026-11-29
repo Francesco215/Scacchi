@@ -409,9 +409,13 @@ class BinnedThompsonSearchConfig:
     min_stop_nodes: int = 10
     playout_cap_prob: float = 1.0
     fast_simulations: int = 8
+    # Opt in to a single board per device, with up to this many new leaves
+    # per network call. None selects the ordinary batched-board search.
+    single_tree_width: int | None = None
 
     def __post_init__(self) -> None:
         _require_ge("search.binned_thompson.num_simulations", self.num_simulations, 0)
+        _require_ge("search.binned_thompson.single_tree_width", self.single_tree_width, 1)
         _require_ge("search.binned_thompson.fused_cohorts", self.fused_cohorts, 1)
         _require_ge("search.binned_thompson.min_stop_nodes", self.min_stop_nodes, 1)
         _require_ge("search.binned_thompson.fast_simulations", self.fast_simulations, 0)

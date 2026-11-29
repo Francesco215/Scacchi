@@ -102,9 +102,47 @@ def resolve_search_kernel(kernel: str, env, atoms: int) -> str:
     return "fused" if hex_env else "cuda"
 
 
-def make_binned_search(env, evaluator, config, q_supervision_config):
+def _targets_from_tree(tree, legal, tie_key, config, q_supervision_config):
     from .play_search import _normalize_policy_on_support, _root_policy_support, targets_from_summary
+
+    summary = tree.summary()
+    support = _root_policy_support(legal, summary.visit_counts > 0, summary.q_categorical_outcome, config.root_policy_support)
+    probs = binned.categorical_edges(summary.alpha, summary.q_categorical_outcome)
+    policy = binned.best_policy(probs, ~support)
+    solved_policy = categorical_action_population(
+        summary.v_categorical_outcome, summary.q_categorical_outcome,
+        summary.q_categorical_distance, ~support, num_outcomes=2,
+    )
+    solved = summary.v_categorical_outcome >= 0
+    policy = jnp.where(solved[:, None], solved_policy, policy)
+    policy = _normalize_policy_on_support(policy, support, temperature=config.policy_target_temperature)
+    solved_action = categorical_action(
+        tie_key, summary.v_categorical_outcome, summary.q_categorical_outcome,
+        summary.q_categorical_distance, ~support, num_outcomes=2,
+    )
+    action = jnp.where(solved, solved_action, jnp.argmax(policy, axis=-1)).astype(jnp.int32)
+    return targets_from_summary(summary, policy, action, legal, q_supervision_config, unresolved_kind=TARGET_BINNED)
+
+
+def make_binned_search(env, evaluator, config, q_supervision_config):
+    from .play_search import targets_from_summary
     from .types import RootPolicySupport
+
+    if config.single_tree_width is not None:
+        from .single_tree_search import single_tree_search
+
+        def search_single_tree(state, key):
+            search_key, tie_key = jax.random.split(key)
+            tree = single_tree_search(
+                env, evaluator, state, search_key,
+                num_simulations=config.num_simulations,
+                width=config.single_tree_width,
+                max_depth=config.max_depth,
+                kernel="cuda" if config.search_kernel == "fused" else config.search_kernel,
+            )
+            return _targets_from_tree(tree, state.legal_action_mask, tie_key, config, q_supervision_config)
+
+        return search_single_tree
 
     expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2)
     if config.search_kernel == "fused":
@@ -188,22 +226,6 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
                 num_simulations=config.num_simulations, max_depth=config.max_depth,
                 invalid_actions=~state.legal_action_mask, num_outcomes=2,
             )
-        summary = tree.summary()
-        support = _root_policy_support(state.legal_action_mask, summary.visit_counts > 0, summary.q_categorical_outcome, config.root_policy_support)
-        probs = binned.categorical_edges(summary.alpha, summary.q_categorical_outcome)
-        policy = binned.best_policy(probs, ~support)
-        solved_policy = categorical_action_population(
-            summary.v_categorical_outcome, summary.q_categorical_outcome,
-            summary.q_categorical_distance, ~support, num_outcomes=2,
-        )
-        solved = summary.v_categorical_outcome >= 0
-        policy = jnp.where(solved[:, None], solved_policy, policy)
-        policy = _normalize_policy_on_support(policy, support, temperature=config.policy_target_temperature)
-        solved_action = categorical_action(
-            tie_key, summary.v_categorical_outcome, summary.q_categorical_outcome,
-            summary.q_categorical_distance, ~support, num_outcomes=2,
-        )
-        action = jnp.where(solved, solved_action, jnp.argmax(policy, axis=-1)).astype(jnp.int32)
-        return targets_from_summary(summary, policy, action, state.legal_action_mask, q_supervision_config, unresolved_kind=TARGET_BINNED)
+        return _targets_from_tree(tree, state.legal_action_mask, tie_key, config, q_supervision_config)
 
     return search

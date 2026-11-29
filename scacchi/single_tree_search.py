@@ -1,0 +1,256 @@
+"""Batched leaf inference and level-by-level repair within one binned search tree."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+
+from . import binned
+from .binned_search import only_repaired, resolve_search_kernel
+from .dirichlet_mctx import RootFnOutput
+from .dirichlet_mctx.outcomes import align_categorical_outcome, align_outcome
+from .dirichlet_mctx.tree import Tree, instantiate_tree_from_root
+from .dirichlet_q_search import make_dirichlet_expand_fn, terminal_outcome_from_reward
+
+
+def _capacities(tree, nodes, frontier):
+    """Each fresh legal edge offers one slot; an expanded edge offers its child's frontier."""
+    child = tree.children_index[nodes]
+    available = jnp.where(child >= 0, frontier[jnp.maximum(child, 0)], 1)
+    return jnp.where(tree.invalid_actions[nodes] | (tree.edge_categorical_outcome[nodes] >= 0), 0, available)
+
+
+def _allocate(nodes, proposed, walking, capacities, order):
+    """Honor Thompson requests up to capacity and give overflows distinct spare slots."""
+    width = nodes.shape[0]
+    if width == 1:
+        return proposed
+    lanes = jnp.arange(width)
+    group = (nodes[:, None] == nodes) & walking[None, :]
+    earlier = lanes[None, :] < lanes[:, None]
+    same_action = proposed[:, None] == proposed
+    rank = jnp.sum(group & earlier & same_action, axis=1)
+    overflow = walking & (rank >= capacities[lanes, proposed])
+
+    def redistribute(_):
+        kept = walking & ~overflow
+
+        def count_kept(members):
+            return jnp.zeros(capacities.shape[1], dtype=jnp.int32).at[proposed].add(
+                (members & kept).astype(jnp.int32)
+            )
+
+        spare = capacities - jax.vmap(count_kept)(group)
+        cumulative = jnp.cumsum(spare[:, order], axis=1)
+        overflow_rank = jnp.sum(group & earlier & overflow, axis=1)
+        replacement = order[jnp.argmax(cumulative > overflow_rank[:, None], axis=1)]
+        return jnp.where(overflow, replacement, proposed)
+
+    return jax.lax.cond(jnp.any(overflow), redistribute, lambda _: proposed, operand=None)
+
+
+def _select(tree, frontier, key, live, width, quota):
+    """Descend one frozen tree. Each node receives at most its frontier capacity in lanes."""
+    lanes = jnp.arange(width)
+    keys = jax.random.split(key, quota)
+    if width > quota:
+        keys = jnp.concatenate((keys, jax.random.fold_in(key, width)[None]), axis=0)
+    # Shared random sibling order resolves excess demand without systematic board-index bias.
+    order = jax.random.permutation(jax.random.fold_in(key, width), tree.num_actions)
+    zeros = jnp.zeros(width, dtype=jnp.int32)
+
+    def descend(carry):
+        nodes, actions, walking, keys = carry
+        split = jax.vmap(lambda k: jax.random.split(k, 2))(keys)
+        capacities = _capacities(tree, nodes, frontier)
+        proposed = jax.vmap(binned.sample_action)(
+            split[:, 1], tree.edge_alpha[nodes], capacities <= 0
+        )
+        chosen = _allocate(nodes, proposed, walking, capacities, order)
+        child = tree.children_index[nodes, chosen]
+        continuing = walking & (child >= 0)
+        return jnp.where(continuing, child, nodes), jnp.where(walking, chosen, actions), continuing, split[:, 0]
+
+    parents, actions, _, _ = jax.lax.while_loop(
+        lambda carry: jnp.any(carry[2]), descend, (zeros, zeros, lanes < live, keys)
+    )
+    return parents, actions
+
+
+def _install(tree, frontier, depth, parent, action, new_index, live, step, state, max_depth):
+    """Scatter one distinct edge per live lane; drop all padding writes out of bounds."""
+    sentinel = tree.parents.shape[0]
+    child_slot = jnp.where(live, new_index, sentinel)
+    parent_slot = jnp.where(live, parent, sentinel)
+    child_depth = depth[parent] + 1
+    open_child = (step.terminal_outcome < 0) & (child_depth < max_depth)
+    frontier = frontier.at[child_slot].set(jnp.where(open_child, jnp.sum(~step.invalid_actions, axis=1), 0), mode="drop")
+    depth = depth.at[child_slot].set(child_depth, mode="drop")
+
+    def write(table, value):
+        return table.at[child_slot].set(value.astype(table.dtype), mode="drop")
+
+    return tree.replace(
+        parents=write(tree.parents, parent),
+        children_index=tree.children_index.at[parent_slot, action].set(new_index, mode="drop"),
+        node_to_play=write(tree.node_to_play, step.to_play),
+        node_value_priors=write(tree.node_value_priors, step.value),
+        node_value_alpha=write(tree.node_value_alpha, step.value),
+        node_categorical_outcome=write(tree.node_categorical_outcome, step.terminal_outcome),
+        edge_alpha=write(tree.edge_alpha, step.action_values),
+        invalid_actions=write(tree.invalid_actions, step.invalid_actions),
+        embeddings=jax.tree.map(write, tree.embeddings, state),
+    ), frontier, depth
+
+
+def _repair(tree, nodes, active, descendant_count, frontier, points, kernel):
+    """Each writer owns a complete node. Children at greater depth are already final."""
+    child = tree.children_index[nodes]
+    visited = child >= 0
+    safe = jnp.maximum(child, 0)
+    player = tree.node_to_play[nodes, None]
+    outcome = align_categorical_outcome(tree.node_categorical_outcome[safe], tree.node_to_play[safe], player, 2)
+    outcome = jnp.where(visited, outcome, jnp.int8(-1))
+    solved = outcome >= 0
+    invalid = tree.invalid_actions[nodes]
+    child_support = jnp.where(visited, 1 + descendant_count[safe], 0)
+    support = jnp.sum(child_support, axis=1)
+    edge_payload = jnp.where(solved, 1 + tree.node_payload[safe], child_support)
+
+    aligned = align_outcome(tree.node_value_alpha[safe], tree.node_to_play[safe], player)
+    edge_alpha = jnp.where((visited & ~solved)[..., None], aligned, tree.edge_alpha[nodes])
+    effective = binned.categorical_edges(edge_alpha, outcome)
+    if kernel == "cuda":
+        from .native_binned import fused_backup
+        value = fused_backup(effective, invalid, points, active)
+    else:
+        value = only_repaired(
+            lambda edges, mask: binned.weighted_sum(edges, binned.best_policy(edges, mask), points),
+            active, effective, invalid,
+        )
+
+    win = (outcome == 1) & ~invalid
+    has_win = jnp.any(win, axis=1)
+    loss = jnp.any(~invalid, axis=1) & jnp.all(invalid | (outcome == 0), axis=1)
+    node_outcome = jnp.where(has_win, 1, jnp.where(loss, 0, -1)).astype(jnp.int8)
+    shortest = jnp.min(jnp.where(win, edge_payload, jnp.iinfo(jnp.int32).max), axis=1)
+    longest = jnp.max(jnp.where(~invalid, edge_payload, 0), axis=1)
+    payload = jnp.where(has_win, shortest, jnp.where(loss, longest, support))
+
+    open_edges = jnp.where(visited, frontier[safe], 1)
+    open_edges = jnp.where(invalid | solved, 0, open_edges)
+    new_frontier = jnp.where(node_outcome < 0, jnp.sum(open_edges, axis=1), 0)
+    slots = jnp.where(active, nodes, tree.parents.shape[0])
+
+    def write(table, value):
+        return table.at[slots].set(value.astype(table.dtype), mode="drop")
+
+    return tree.replace(
+        edge_alpha=write(tree.edge_alpha, edge_alpha),
+        edge_payload=write(tree.edge_payload, edge_payload),
+        edge_categorical_outcome=write(tree.edge_categorical_outcome, outcome),
+        node_value_alpha=write(tree.node_value_alpha, value),
+        node_categorical_outcome=write(tree.node_categorical_outcome, node_outcome),
+        node_payload=write(tree.node_payload, payload),
+    ), write(descendant_count, support), write(frontier, new_frontier)
+
+
+def _backward(tree, frontier, depth, descendant_count, parents, live, points, kernel):
+    lanes = jnp.arange(parents.shape[0])
+    earlier = lanes[None, :] < lanes[:, None]
+    # Keep shallow paths parked until the deeper ones have caught up. Grouping
+    # merely by distance from each selected leaf would race on shared ancestors.
+    deepest = jnp.max(jnp.where(live, depth[parents], 0))
+
+    def layer(carry):
+        level, nodes, tree, counts, frontier = carry
+        here = live & (depth[nodes] == level)
+        duplicate = jnp.any((nodes[:, None] == nodes) & here[None, :] & earlier, axis=1)
+        tree, counts, frontier = _repair(tree, nodes, here & ~duplicate, counts, frontier, points, kernel)
+        up = jnp.maximum(tree.parents[nodes], 0)
+        return level - 1, jnp.where(here, up, nodes), tree, counts, frontier
+
+    _, _, tree, counts, frontier = jax.lax.while_loop(
+        lambda carry: carry[0] >= 0, layer, (deepest, parents, tree, descendant_count, frontier)
+    )
+    return tree, counts, frontier
+
+
+def single_tree_search(env, evaluator, state, key, *, num_simulations, width, max_depth=None,
+                       kernel="auto", prediction=None) -> Tree:
+    """Search one board (batch dimension 1) using up to `width` new leaves per evaluation.
+
+    The budget counts distinct fresh edges. Search stops early on a proof or exhaustion
+    of the depth-limited frontier. Padding repeats a valid board only inside the
+    evaluator's fixed-size batch. Evaluator outputs must be deterministic per board.
+    Pass `prediction` to reuse an existing root evaluation.
+    """
+    if state.current_player.shape != (1,):
+        raise ValueError("single_tree_search requires one board with leading batch dimension 1")
+    if width < 1 or num_simulations < 0:
+        raise ValueError("width must be positive and num_simulations nonnegative")
+    if max_depth is not None and max_depth < 1 and num_simulations:
+        raise ValueError("max_depth must be positive when requesting expansions")
+    max_depth = num_simulations if max_depth is None else max_depth
+    quota = min(width, max(num_simulations, 1))
+    # XLA's CUDA command buffer can miscompile nested scalar gather/scatter
+    # loops in one-lane search. Keep a masked scheduling lane on GPU; the
+    # recurrent function below still receives exactly the requested batch.
+    width = max(2, quota) if jax.default_backend() == "gpu" else quota
+
+    if prediction is None:
+        prediction = evaluator(state.observation)
+    if prediction.alpha_v is None or prediction.alpha_q is None or prediction.support is None:
+        raise ValueError("single_tree_search requires a binned value head, action head and support")
+    if kernel not in ("auto", "cuda", "xla"):
+        raise ValueError(f"unsupported single-tree backup kernel: {kernel}")
+    if kernel == "auto":
+        resolved = resolve_search_kernel(kernel, env, prediction.support.shape[-1])
+        kernel = "cuda" if resolved == "fused" else resolved
+    root_reward = state.rewards[jnp.arange(1), state.current_player]
+    root = RootFnOutput(
+        prior_logits=prediction.logits, value=prediction.alpha_v, action_values=prediction.alpha_q,
+        embedding=state, terminal_outcome=jnp.where(
+            state.terminated, terminal_outcome_from_reward(root_reward, 2), jnp.int8(-1)
+        ), to_play=state.current_player,
+    )
+    batched = instantiate_tree_from_root(root, num_simulations, ~state.legal_action_mask)
+    if not num_simulations:
+        return batched
+    tree = jax.tree.map(lambda x: x[0], batched)
+    expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2)
+    depth = jnp.zeros(num_simulations + 1, dtype=jnp.int32)
+    descendant_count = jnp.zeros_like(depth)
+    frontier = jnp.zeros_like(depth).at[0].set(jnp.where(
+        root.terminal_outcome[0] < 0, jnp.sum(state.legal_action_mask[0]), 0
+    ))
+    lanes = jnp.arange(width)
+
+    def wave(carry):
+        used, key, tree, frontier, depth, counts = carry
+        key, select_key, expand_key, _ = jax.random.split(key, 4)
+        live_count = jnp.minimum(jnp.minimum(quota, num_simulations - used), frontier[0])
+        live = lanes < live_count
+        parent, action = _select(tree, frontier, select_key, live_count, width, quota)
+        # A padded PGX step must use a legal action even if its result is discarded.
+        parent = jnp.where(live, parent, parent[0])
+        action = jnp.where(live, action, action[0])
+        parent_state = jax.tree.map(lambda table: table[parent[:quota]], tree.embeddings)
+        step, child_state = expand((), expand_key, action[:quota], parent_state)
+        if width > quota:
+            step, child_state = jax.tree.map(
+                lambda row: jnp.broadcast_to(row, (width, *row.shape[1:])), (step, child_state)
+            )
+        tree, frontier, depth = _install(
+            tree, frontier, depth, parent, action, used + 1 + lanes, live, step, child_state, max_depth
+        )
+        tree, counts, frontier = _backward(
+            tree, frontier, depth, counts, parent, live, prediction.support, kernel
+        )
+        return used + live_count, key, tree, frontier, depth, counts
+
+    _, _, tree, _, _, _ = jax.lax.while_loop(
+        lambda carry: (carry[0] < num_simulations) & (carry[3][0] > 0),
+        wave, (jnp.int32(0), key, tree, frontier, depth, descendant_count)
+    )
+    return jax.tree.map(lambda array: array[None], tree)

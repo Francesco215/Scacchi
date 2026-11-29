@@ -173,7 +173,10 @@ writes a final checkpoint; `checkpointing.max_to_keep: 0` disables periodic
 retention but still keeps that final step. `checkpoint_moves.py` restores the
 latest model in a run directory, plays one self-play game with the stored
 search settings, and prints the moves as JSON. Pass `--seed` for a reproducible
-game.
+game. For binned checkpoints, `--single-tree-width 8` evaluates up to eight
+leaves from that game in one network batch. The [single-board search
+experiment](experiments/single_tree/README.md) includes the Bend 2 proofs,
+GPU timings and the minimax comparison.
 
 ## Getting help
 

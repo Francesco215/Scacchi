@@ -23,6 +23,7 @@ selfplay:
       # search_kernel=fused only: 2 overlaps half the lanes' network with the
       # other half's tree step; see scacchi/types.py for when trees stay identical.
       fused_cohorts: 1
+      single_tree_width: null
       # xla (flax), cuda (scacchi/native_binned/network.cu, same precision), or
       # fp8 / int8 (same kernels, residual convolutions on 8-bit floats / integers;
       # search only, training stays bf16; int8 is the closer and faster of the two).
@@ -47,6 +48,7 @@ eval:
       root_policy_support: search_evidence
       search_kernel: ${selfplay.search.binned_thompson.search_kernel}
       fused_cohorts: 1
+      single_tree_width: null
       network_kernel: ${selfplay.search.binned_thompson.network_kernel}
       fast_search: ${selfplay.search.binned_thompson.fast_search}
       position_cache: ${selfplay.search.binned_thompson.position_cache}

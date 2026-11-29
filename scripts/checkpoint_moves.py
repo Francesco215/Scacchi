@@ -7,6 +7,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ from scacchi.checkpoint import config_from_checkpoint, from_pretrained
 from scacchi.envs import make_env
 from scacchi.play import play_training
 from scacchi.play_search import make_search_player
+from scacchi.types import SearchKind
 
 
 def _column_name(index: int) -> str:
@@ -54,7 +56,7 @@ def _first_game_actions(
     terminal_steps = np.flatnonzero(terminated)
     if terminal_steps.size == 0:
         raise RuntimeError(
-            "self-play did not terminate within selfplay.max_num_steps"
+            "self-play did not terminate within the game move limit"
         )
     end = int(terminal_steps[0]) + 1
     return tuple(int(action) for action in actions[:end])
@@ -64,6 +66,7 @@ def moves_from_checkpoint(
     checkpoint_path: str | Path,
     *,
     seed: int = 0,
+    single_tree_width: int | None = None,
 ) -> tuple[str, ...]:
     config = config_from_checkpoint(checkpoint_path)
     if config.env.id != "hex" or config.env.board_size is None:
@@ -72,6 +75,14 @@ def moves_from_checkpoint(
             f"got env.id={config.env.id!r}"
         )
 
+    search = config.selfplay.search
+    if single_tree_width is not None:
+        if search.kind != SearchKind.binned_thompson:
+            raise ValueError("--single-tree-width requires a binned Thompson checkpoint")
+        search = replace(
+            search,
+            binned_thompson=replace(search.binned_thompson, single_tree_width=single_tree_width),
+        )
     env = make_env(config.env.id, config.env.board_size)
     model = from_pretrained(str(checkpoint_path), env, rngs=nnx.Rngs(seed))
 
@@ -80,7 +91,7 @@ def moves_from_checkpoint(
         player = make_search_player(
             env,
             model,
-            config.selfplay.search,
+            search,
             config.selfplay.action_commitment,
             q_supervision_config=config.training.losses.q_supervision,
         )
@@ -89,7 +100,9 @@ def moves_from_checkpoint(
             player,
             rng_key,
             batch_size=1,
-            max_num_steps=int(config.selfplay.max_num_steps),
+            # Persistent training checkpoints can store a short rollout segment.
+            # With the swap rule disabled a Hex game lasts at most size² moves.
+            max_num_steps=max(int(config.selfplay.max_num_steps), config.env.board_size**2),
         )
         return data.played_action[0], data.terminated[0]
 
@@ -119,12 +132,16 @@ def _parser() -> argparse.ArgumentParser:
         default=0,
         help="self-play RNG seed (default: 0)",
     )
+    parser.add_argument(
+        "--single-tree-width", type=int,
+        help="search one binned tree with up to this many fresh leaves per network call",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    print(json.dumps(moves_from_checkpoint(args.checkpoint, seed=args.seed)))
+    print(json.dumps(moves_from_checkpoint(args.checkpoint, seed=args.seed, single_tree_width=args.single_tree_width)))
 
 
 if __name__ == "__main__":
