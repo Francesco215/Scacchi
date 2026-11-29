@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import json
+import os
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -381,7 +382,7 @@ class WandbLogger(Logger):
             project=self.project,
             config=self.config,
             dir=self.dir,
-            save_code=True,
+            save_code=os.environ.get("WANDB_DISABLE_CODE", "").lower() != "true",
         )
         if self._run is not None and getattr(self._run, "name", None):
             self.run_name = str(self._run.name)

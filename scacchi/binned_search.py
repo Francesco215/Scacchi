@@ -137,6 +137,7 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
                 env, evaluator, state, search_key,
                 num_simulations=config.num_simulations,
                 width=config.single_tree_width or 1,
+                merge_transpositions=config.merge_transpositions,
                 max_depth=config.max_depth,
             )
             return _targets_from_tree(graph, state.legal_action_mask, tie_key, config, q_supervision_config)

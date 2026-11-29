@@ -282,3 +282,15 @@ def test_network_receives_each_canonical_position_once_even_under_collisions(mon
     np.testing.assert_array_equal(graph.num_nodes, [5])
     np.testing.assert_array_equal(graph.num_edges, [5])
     assert sorted(observations) == [0, 1, 2, 3, 4]
+
+
+def test_matched_tree_control_gives_each_incoming_edge_a_separate_node():
+    env = Diamond()
+    state = batch(env.init(None))
+    graph = jax.jit(lambda root, key: graph_search(
+        env, evaluator, root, key, num_simulations=6, width=2, max_depth=3,
+        merge_transpositions=False,
+    ))(state, jax.random.PRNGKey(713))
+    left, right = graph.tree.children_index[0, 0]
+    assert graph.tree.children_index[0, left, 0] != graph.tree.children_index[0, right, 0]
+    np.testing.assert_array_equal(graph.num_nodes, graph.num_edges + 1)

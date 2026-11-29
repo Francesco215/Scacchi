@@ -414,6 +414,7 @@ class BinnedThompsonSearchConfig:
     single_tree_width: int | None = None
     # Share equivalent positions at the same ply in each board's JAX search.
     graph_search: bool = False
+    merge_transpositions: bool = True
 
     def __post_init__(self) -> None:
         _require_ge("search.binned_thompson.num_simulations", self.num_simulations, 0)

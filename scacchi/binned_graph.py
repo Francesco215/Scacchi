@@ -229,7 +229,8 @@ def _repair(graph, frontier, senders, receivers, parents, live, points, width):
     return graph._replace(tree=tree), frontier
 
 
-def graph_search(env, evaluator, state, key, *, num_simulations, width=1, max_depth=None, prediction=None):
+def graph_search(env, evaluator, state, key, *, num_simulations, width=1, max_depth=None, prediction=None,
+                 merge_transpositions=True):
     """Run deterministic, binary-outcome binned search with a fresh-edge budget per board.
 
     Width is the maximum number of leaf candidates per board per wave. All
@@ -269,6 +270,8 @@ def graph_search(env, evaluator, state, key, *, num_simulations, width=1, max_de
         jnp.minimum(width, jnp.where(state.terminated, 0, jnp.sum(state.legal_action_mask, axis=-1, dtype=jnp.int32)))
     )
     root_keys = jax.vmap(graph_state_key)(state)
+    if not merge_transpositions:
+        root_keys += (jnp.zeros(batch, jnp.int32),)
     key_table = tuple(jnp.zeros((batch, capacity, *leaf.shape[1:]), leaf.dtype).at[:, 0].set(leaf) for leaf in root_keys)
     bins = 1 << (2 * capacity - 1).bit_length()
     root_bucket = (_state_hash(root_keys, graph.node_depth[:, 0]) & (bins - 1)).astype(jnp.int32)
@@ -302,6 +305,10 @@ def graph_search(env, evaluator, state, key, *, num_simulations, width=1, max_de
         children = jax.tree.map(lambda x: x.reshape(batch, width, *x.shape[1:]), children)
         depth = graph.node_depth[board, parents] + 1
         keys = jax.vmap(jax.vmap(graph_state_key))(children)
+        if not merge_transpositions:
+            # Matched tree control: each newly linked edge gets its own node while
+            # using the same routing, lookup, network and repair implementation.
+            keys += (graph.num_edges[:, None] + jnp.cumsum(live, axis=1, dtype=jnp.int32),)
         node, novel, slots, key_table = _intern(state, keys, depth, live)
         v, q = _evaluate_new(evaluator, children.observation, novel, pred)
         new_at = jnp.where(novel, node, capacity)
