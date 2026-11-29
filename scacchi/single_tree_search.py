@@ -201,6 +201,9 @@ def _repair_rows(tree, nodes, active, descendant_count, frontier, points, kernel
     if kernel == "cuda":
         from .native_binned import fused_backup
         value = fused_backup(effective, invalid, points, active)
+    elif compact and effective.shape[-2:] == (82, 9) and jax.default_backend() == "gpu":
+        from .single_tree_binned import backup
+        value = backup(effective, invalid, points)
     else:
         def backup(edges, mask):
             return binned.weighted_sum(edges, binned.best_policy(edges, mask), points)
