@@ -128,7 +128,7 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
     from .play_search import targets_from_summary
     from .types import RootPolicySupport
 
-    if config.graph_search:
+    if config.uses_graph_search:
         from .binned_graph import graph_search
 
         def search_graph(state, key):

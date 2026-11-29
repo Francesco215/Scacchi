@@ -384,8 +384,8 @@ class BinnedThompsonSearchConfig:
     # move, expansion, backup) as one CUDA kernel per simulation
     # (scacchi.native_binned.search; Hex only). "cuda": the JAX search with the
     # backup as one CUDA kernel (scacchi.native_binned; same trees as "fused").
-    # "xla": all JAX. "auto" picks fused on Hex, else cuda, when there is a CUDA
-    # GPU, nvcc and at most 128 moves; otherwise xla. The kernels need a CUDA
+    # "xla": all JAX. "auto" defaults to JAX graph search. When graph search
+    # is disabled it picks the available tree backend. The kernels need a CUDA
     # GPU, at most 128 moves and at most 129 atoms.
     search_kernel: str = "auto"
     # Lane cohorts of the fused search. 2 runs one half's network next to the
@@ -413,8 +413,14 @@ class BinnedThompsonSearchConfig:
     # per network call. None selects the ordinary batched-board search.
     single_tree_width: int | None = None
     # Share equivalent positions at the same ply in each board's JAX search.
-    graph_search: bool = False
+    graph_search: bool | None = None
     merge_transpositions: bool = True
+
+    @property
+    def uses_graph_search(self) -> bool:
+        if self.graph_search is not None:
+            return self.graph_search
+        return self.search_kernel in {"auto", "xla"}
 
     def __post_init__(self) -> None:
         _require_ge("search.binned_thompson.num_simulations", self.num_simulations, 0)

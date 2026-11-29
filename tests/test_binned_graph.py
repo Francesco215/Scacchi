@@ -156,7 +156,7 @@ def test_shared_terminal_proof_reaches_off_path_incoming_edge_and_batches_are_in
 def test_public_graph_player_and_batched_selfplay_emit_shared_proof_training_targets():
     env = Diamond(terminal=True)
     cfg = SearchConfig(kind=SearchKind.binned_thompson, binned_thompson=BinnedThompsonSearchConfig(
-        graph_search=True, single_tree_width=2, num_simulations=5, max_depth=3, search_kernel='xla'))
+        single_tree_width=2, num_simulations=5, max_depth=3, search_kernel='xla'))
     commit = ActionCommitmentConfig(kind=ActionCommitmentType.search_action)
     player = make_search_player(env, Model(), cfg, commit)
     root = env.init(None)
