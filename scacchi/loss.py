@@ -1077,7 +1077,7 @@ def _compute_dirichlet_losses(
 
 
 def _training_output(model, optimizer, observations, config):
-    if getattr(model, "training_kernel", "xla") in {"int8", "nvfp4", "mxfp8", "nvfp4_ffn_l3"}:
+    if getattr(model, "training_kernel", "xla") in {"int8", "int8_fused", "int8_fused_core", "nvfp4", "mxfp8", "nvfp4_ffn_l3"}:
         # The optimizer step is checkpointed; a resumed run continues its rounding stream.
         key = jax.random.fold_in(jax.random.key(config.run.seed), optimizer.step[...])
         return model(observations, train=True, training_key=key)

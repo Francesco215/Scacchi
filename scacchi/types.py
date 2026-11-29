@@ -175,7 +175,8 @@ class ModelConfig:
 
     def __post_init__(self) -> None:
         if self.transformer_training_kernel not in {
-            "xla", "fused_bf16", "persistent_bf16", "int8", "int8_switchback", "nvfp4", "mxfp8", "nvfp4_ffn_l3"
+            "xla", "fused_bf16", "persistent_bf16", "int8", "int8_switchback", "nvfp4", "mxfp8", "nvfp4_ffn_l3",
+            "int8_fused", "int8_fused_core",
         }:
             raise ValueError(f"Unknown model.transformer_training_kernel {self.transformer_training_kernel!r}")
         if self.transformer_training_kernel != "xla" and self.network != "aznet_kata_transformer":
@@ -438,6 +439,7 @@ class BinnedThompsonSearchConfig:
             "fp8",
             "int8",
             "int8_14",
+            "int8_fused",
             "mxfp8",
             "nvfp4",
             "nvfp4_rtn",
@@ -446,7 +448,7 @@ class BinnedThompsonSearchConfig:
             "nvfp4_ffn_l3",
         }:
             raise ValueError(
-                "search.binned_thompson.network_kernel must be xla, cuda, fp8, int8, int8_14, "
+                "search.binned_thompson.network_kernel must be xla, cuda, fp8, int8, int8_14, int8_fused, "
                 "mxfp8, nvfp4, nvfp4_rtn, nvfp4_ffn, nvfp4_l3 or nvfp4_ffn_l3"
             )
         if self.search_kernel not in {"auto", "fused", "cuda", "xla"}:

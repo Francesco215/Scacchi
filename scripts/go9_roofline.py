@@ -22,7 +22,7 @@ def training_roofline(mode):
     """Return useful FLOPs and ideal seconds, including both backward products."""
     if mode in ("xla", "fused_bf16", "persistent_bf16"):
         return UPDATE, UPDATE / BF16
-    if mode == "int8":
+    if mode in ("int8", "int8_fused", "int8_fused_core"):
         return UPDATE, 3 * TRUNK_LINEAR / INT8 + (2 * STEM + 3 * (HEADS + ATTENTION)) / BF16
     if mode == "int8_switchback":
         return UPDATE, 2 * TRUNK_LINEAR / INT8 + (UPDATE - 2 * TRUNK_LINEAR) / BF16

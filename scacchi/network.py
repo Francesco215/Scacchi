@@ -1131,6 +1131,19 @@ class KataRoPEAttention(nnx.Module):
         t0, t1 = t[..., :half], t[..., half:]
         return jnp.concatenate([t0 * cos - t1 * sin, t0 * sin + t1 * cos], axis=-1)
 
+    def residual_int8_fused(self, x, key, core="bf16"):
+        """x + attention(x) with fused signed-INT8 projections around the BF16 or INT8/FP8 attention core."""
+        from .native_binned.kata_fused import attention_residual
+
+        w_qkv = jnp.concatenate(
+            [self.q_proj.kernel[...], self.k_proj.kernel[...], self.v_proj.kernel[...]], axis=-1
+        )
+        affine = jnp.stack([self.q_norm.scale[...], self.q_norm.bias[...],
+                            self.k_norm.scale[...], self.k_norm.bias[...]])
+        return attention_residual(x, self.norm.scale[...], self.norm.bias[...], w_qkv, self.out_proj.kernel[...],
+                                  affine, self.rope_freqs[...], self.height, self.width, key,
+                                  eps=self.norm.eps, qk_eps=self.q_norm.eps, core=core)
+
     def __call__(self, x, s_x, s_y, *, precision="bf16", key=None, fused_attention=False):
         b, s, c = x.shape
         xn = self.norm(x)
@@ -1203,6 +1216,13 @@ class KataSwiGLU(nnx.Module):
         self.w_down = nnx.Linear(
             ffn_channels, channels, use_bias=False, dtype=dtype, kernel_init=out_init, rngs=rngs
         )
+
+    def residual_int8_fused(self, x, key):
+        """x + FFN(x) in one fused signed-INT8 kernel per direction (norm, gate/up, SwiGLU, down, residual)."""
+        from .native_binned.kata_fused import ffn_residual
+
+        return ffn_residual(x, self.norm.scale[...], self.norm.bias[...], self.w_gate.kernel[...],
+                            self.w_up.kernel[...], self.w_down.kernel[...], key, eps=self.norm.eps)
 
     def __call__(self, x, *, precision="bf16", key=None):
         xn = self.norm(x)
@@ -1290,14 +1310,20 @@ class KataNestedBottleneckTransformerBlock(nnx.Module):
             self.proj_out = None
 
     def __call__(self, x, s_x, s_y, *, attn_precision="bf16", ffn_precision="bf16",
-                 key=None, fused_attention=False):
+                 key=None, fused_attention=False, attention_core="bf16"):
         h = x
         if self.use_bottleneck:
             h = self.proj_in(jax.nn.silu(self.norm_in(x)))
         for index, (attn, ffn) in enumerate(zip(self.attns, self.ffns)):
             inner_key = jax.random.fold_in(key, index) if key is not None else None
-            h = h + attn(h, s_x, s_y, precision=attn_precision, key=inner_key, fused_attention=fused_attention)
-            h = h + ffn(h, precision=ffn_precision, key=inner_key)
+            if attn_precision == "int8_fused":
+                h = attn.residual_int8_fused(h, jax.random.fold_in(inner_key, 2), attention_core)
+            else:
+                h = h + attn(h, s_x, s_y, precision=attn_precision, key=inner_key, fused_attention=fused_attention)
+            if ffn_precision == "int8_fused":
+                h = ffn.residual_int8_fused(h, jax.random.fold_in(inner_key, 3))
+            else:
+                h = h + ffn(h, precision=ffn_precision, key=inner_key)
         if self.use_bottleneck:
             return x + self.proj_out(jax.nn.silu(self.norm_out(h)))
         return h
@@ -1363,6 +1389,12 @@ class AZKataTransformerBinnedNet(nnx.Module):
             raise ValueError("The fused training kernels require BF16, head dimension 32 and at most 128 positions")
         if training_kernel in {"int8", "int8_switchback", "nvfp4", "mxfp8", "nvfp4_ffn_l3"} and ffn_ch % 32:
             raise ValueError("Quantized training requires an FFN width divisible by 32")
+        if training_kernel in {"int8_fused", "int8_fused_core"} and (
+            num_channels != 192 or mid_ch != 192 or num_heads != 6 or ffn_ch % 128 or inner_blocks != 1
+            or not qk_norm or height * width > 96
+        ):
+            raise ValueError("int8_fused requires flat blocks of 192 channels, 6 heads with QK norm, an FFN width "
+                             "divisible by 128 and at most 96 positions")
         if training_kernel == "persistent_bf16" and (
             (height, width, num_channels, mid_ch, num_heads, ffn_ch, inner_blocks) != (9, 9, 192, 192, 6, 512, 1)
             or not qk_norm or not 1 <= num_blocks <= 4
@@ -1431,7 +1463,7 @@ class AZKataTransformerBinnedNet(nnx.Module):
         kernel = self.training_kernel if train else "xla"
         if kernel != "xla" and jax.default_backend() != "gpu":
             raise RuntimeError(f"transformer_training_kernel={kernel} requires a CUDA GPU")
-        if kernel in {"int8", "nvfp4", "mxfp8", "nvfp4_ffn_l3"} and training_key is None:
+        if kernel in {"int8", "int8_fused", "int8_fused_core", "nvfp4", "mxfp8", "nvfp4_ffn_l3"} and training_key is None:
             raise ValueError("Quantized training requires a per-update training_key")
         if kernel == "persistent_bf16":
             seq = self._persistent_trunk(seq, s_x, s_y)
@@ -1447,11 +1479,16 @@ class AZKataTransformerBinnedNet(nnx.Module):
             if kernel == "nvfp4_ffn_l3":
                 attn_precision = "mxfp8"
                 ffn_precision = "nvfp4" if index < 3 else "mxfp8"
+            elif kernel in {"int8_fused", "int8_fused_core"}:
+                # Fused signed-INT8 kernels for both sublayers; int8_fused_core also swaps the BF16 attention
+                # core between the projections for the INT8/FP8 one.
+                attn_precision = ffn_precision = "int8_fused"
             else:
                 attn_precision = ffn_precision = kernel if kernel in {"int8", "int8_switchback", "nvfp4", "mxfp8"} else "bf16"
             block_key = jax.random.fold_in(training_key, index) if training_key is not None else None
             seq = block(seq, s_x, s_y, attn_precision=attn_precision, ffn_precision=ffn_precision,
-                        key=block_key, fused_attention=kernel != "xla")
+                        key=block_key, fused_attention=kernel != "xla",
+                        attention_core="int8" if kernel == "int8_fused_core" else "bf16")
         return seq
 
     def __call__(self, x: jax.Array, *, train: bool, training_key=None) -> binned.BinnedOutput:

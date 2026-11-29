@@ -828,7 +828,13 @@ def make_search_player(
         from .native_binned.network import make_native_evaluator, supports
 
         nk = search_cfg.binned_thompson.network_kernel
-        if nk in SM120_MODES:
+        if nk == "int8_fused":
+            from .native_binned.kata_fused import make_kata_fused_evaluator, supports_fused_trunk
+
+            if not supports_fused_trunk(model):
+                raise ValueError("network_kernel=int8_fused requires a flat AZKataTransformerBinnedNet with at most 81 cells")
+            evaluator = make_kata_fused_evaluator(model)
+        elif nk in SM120_MODES:
             if not supports_kata_tf(model):
                 raise ValueError(f"network_kernel={nk} requires a supported flat AZKataTransformerBinnedNet")
             evaluator = make_kata_tf_evaluator(model, nk)
