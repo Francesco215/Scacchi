@@ -106,7 +106,14 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
     from .play_search import _normalize_policy_on_support, _root_policy_support, targets_from_summary
     from .types import RootPolicySupport
 
-    expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2)
+    env_step = None
+    if config.env_kernel == "cuda":
+        from .native_binned import go_rules
+
+        if not go_rules.supports(env):
+            raise ValueError("search.binned_thompson.env_kernel=cuda needs pgx Go on a board of at most 9x9")
+        env_step = go_rules.make_native_step(env)
+    expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2, env_step=env_step)
     if config.search_kernel == "fused":
         resolve_search_kernel("fused", env, 9)  # fail at construction, not at the first trace
 
