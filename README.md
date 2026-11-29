@@ -173,7 +173,45 @@ writes a final checkpoint; `checkpointing.max_to_keep: 0` disables periodic
 retention but still keeps that final step. `checkpoint_moves.py` restores the
 latest model in a run directory, plays one self-play game with the stored
 search settings, and prints the moves as JSON. Pass `--seed` for a reproducible
-game.
+game. For binned checkpoints, `--single-tree-width 8` evaluates up to eight
+leaves from that game in one network batch. The [single-board search
+experiment](experiments/single_tree/README.md) includes the Bend 2 proofs,
+GPU timings and the minimax comparison.
+
+### JAX graph search for binned checkpoints
+
+Binned training and inference use graph search by default with `search_kernel=auto`
+or `xla`. Each board in the batch gets its own graph. Explicit `cuda` and `fused`
+search kernels select their native tree implementations. To select tree search
+in a binned training recipe, set `selfplay.search.binned_thompson.graph_search=false`.
+The binned eval recipe inherits this setting. Set `eval.player_search.binned_thompson.single_tree_width`
+to route several leaves of one position in the same wave. Graph search uses
+`search_kernel=xla` or `auto`. For a Hex checkpoint, pass `--graph-search` to
+`scripts/checkpoint_moves.py`, optionally together with `--single-tree-width`.
+
+```mermaid
+flowchart BT
+  C["Shared position C · one belief"] -->|"read C from A's perspective"| A["Parent A · counts for its own moves"]
+  C -->|"read C from B's perspective"| B["Parent B · counts for its own moves"]
+  A --> R["Root · read both updated parents"]
+  B --> R
+```
+
+If a search path through A changes C, both A and B receive C's new belief.
+Only the actions taken along the accepted path gain visits. Training reads
+those local counts for search evidence and the repaired beliefs for its
+policy and binned targets. The local backup keeps its existing assumption
+of independent action draws, including when two actions read the same
+child distribution. Each new parent/action link costs one unit of
+`num_simulations`, including a link to an already evaluated position.
+
+Positions can merge at the same depth when their game rules and evaluator
+inputs agree. Hex compares stone colors independently of PGX's component
+labels. Go preserves the ordered board history used by the network and the
+multiset of prior position hashes used for superko. Those requirements limit
+sharing between Go move orders at shallow depths. The search starts with a
+fresh graph for each move. See the [graph repair proof](experiments/single_tree/graph_repair.md)
+and the [Go history lemma](experiments/single_tree/GoHistory.lean).
 
 ## Getting help
 
