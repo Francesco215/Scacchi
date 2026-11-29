@@ -1,5 +1,6 @@
 import Base
 import ./Slots.bend as S
+import ./Groups.bend as G
 import ./LAWS.bend as Laws
 
 def bump_uncut(-n: Nat, c: S.Cut) -> {S.uncut(1n+n, S.bump(c)) == 1n+S.uncut(n, c) : Nat}:
@@ -27,3 +28,11 @@ def Laws.reconstruct(caps, rank):
     case +c <> +t:
       Equal.trans(Nat, S.flatten(c <> t, S.locate(c <> t, rank)), S.uncut(c, S.cut(c, rank)), rank,
         split_inverse(c, t, S.cut(c, rank), r => Laws.reconstruct(t, r)), cut_inverse(c, rank))
+
+def Laws.stable_group_rank(before, after):
+  match before:
+    case []: {==}
+    case False{} <> tail: Laws.stable_group_rank(tail, after)
+    case True{} <> +tail:
+      Equal.cong(Maybe<&2, Nat>, Maybe<&2, Nat>, x => G.advance(x),
+        G.grouped_rank(tail, after), Some{G.count_members(tail)}, Laws.stable_group_rank(tail, after))
