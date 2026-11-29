@@ -76,6 +76,7 @@ def main():
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('--kernel', choices=('xla', 'cuda'), default='xla')
     parser.add_argument('--simulations', type=int, default=16)
+    parser.add_argument('--graph-search', action='store_true', help='check shared-node search against minimax')
     parser.add_argument('--widths', type=int, nargs='+', default=[0, 4, 8], help='0 selects serial search')
     args = parser.parse_args()
     if args.simulations < 0 or any(width < 0 for width in args.widths):
@@ -112,6 +113,7 @@ def main():
             kind=SearchKind.binned_thompson,
             binned_thompson=BinnedThompsonSearchConfig(
                 num_simulations=args.simulations, single_tree_width=width or None,
+                graph_search=args.graph_search,
                 search_kernel=args.kernel, root_policy_support=RootPolicySupport.search_evidence,
             ),
         )

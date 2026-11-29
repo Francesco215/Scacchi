@@ -181,7 +181,8 @@ class _RepairRows(NamedTuple):
     frontier: jax.Array
 
 
-def _repair_rows(tree, nodes, active, descendant_count, frontier, points, kernel, *, compact=False):
+def _repair_rows(tree, nodes, active, frontier, points, kernel, *, descendant_count=None, edge_visits=None,
+                 compact=False):
     """Each writer owns a complete node. Children at greater depth are already final."""
     child = tree.children_index[nodes]
     visited = child >= 0
@@ -191,9 +192,14 @@ def _repair_rows(tree, nodes, active, descendant_count, frontier, points, kernel
     outcome = jnp.where(visited, outcome, jnp.int8(-1))
     solved = outcome >= 0
     invalid = tree.invalid_actions[nodes]
-    child_support = jnp.where(visited, 1 + descendant_count[safe], 0)
-    support = jnp.sum(child_support, axis=1)
-    edge_payload = jnp.where(solved, 1 + tree.node_payload[safe], child_support)
+    # Trees inherit the size of each child's subtree. In a DAG the child is
+    # shared, so each incoming action supplies its own accepted traversal count.
+    if edge_visits is None:
+        evidence = jnp.where(visited, 1 + descendant_count[safe], 0)
+    else:
+        evidence = edge_visits[nodes]
+    support = jnp.sum(evidence, axis=1, dtype=jnp.int32)
+    edge_payload = jnp.where(solved, 1 + tree.node_payload[safe], evidence)
 
     aligned = align_outcome(tree.node_value_alpha[safe], tree.node_to_play[safe], player)
     edge_alpha = jnp.where((visited & ~solved)[..., None], aligned, tree.edge_alpha[nodes])
@@ -230,6 +236,8 @@ def _publish_rows(tree, nodes, active, counts, frontier, rows):
     def write(table, value):
         return table.at[slots].set(value.astype(table.dtype), mode="drop")
 
+    if counts is not None:
+        counts = write(counts, rows.count)
     return tree.replace(
         edge_alpha=write(tree.edge_alpha, rows.edge_alpha),
         edge_payload=write(tree.edge_payload, rows.edge_payload),
@@ -237,7 +245,7 @@ def _publish_rows(tree, nodes, active, counts, frontier, rows):
         node_value_alpha=write(tree.node_value_alpha, rows.value),
         node_categorical_outcome=write(tree.node_categorical_outcome, rows.outcome),
         node_payload=write(tree.node_payload, rows.payload),
-    ), write(counts, rows.count), write(frontier, rows.frontier)
+    ), counts, write(frontier, rows.frontier)
 
 
 def _pack_dirty_nodes(nodes, here, sentinel):
@@ -267,7 +275,8 @@ def _repair_packed(tree, nodes, here, counts, frontier, points, kernel):
 
         def run(size):
             def compute(_):
-                rows = _repair_rows(tree, chunk[:size], active[:size], counts, frontier, points, kernel, compact=True)
+                rows = _repair_rows(tree, chunk[:size], active[:size], frontier, points, kernel,
+                                    descendant_count=counts, compact=True)
                 if size == tile:
                     return rows
                 return jax.tree.map(
@@ -302,7 +311,7 @@ def _backward(tree, frontier, depth, descendant_count, parents, live, points, ke
             earlier = lanes[None, :] < lanes[:, None]
             duplicate = jnp.any((nodes[:, None] == nodes) & here[None, :] & earlier, axis=1)
             active = here & ~duplicate
-            updates = _repair_rows(tree, nodes, active, counts, frontier, points, kernel)
+            updates = _repair_rows(tree, nodes, active, frontier, points, kernel, descendant_count=counts)
             tree, counts, frontier = _publish_rows(tree, nodes, active, counts, frontier, updates)
         up = jnp.maximum(tree.parents[nodes], 0)
         return level - 1, jnp.where(here, up, nodes), tree, counts, frontier

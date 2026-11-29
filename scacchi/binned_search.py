@@ -128,6 +128,21 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
     from .play_search import targets_from_summary
     from .types import RootPolicySupport
 
+    if config.graph_search:
+        from .binned_graph import graph_search
+
+        def search_graph(state, key):
+            search_key, tie_key = jax.random.split(key)
+            graph = graph_search(
+                env, evaluator, state, search_key,
+                num_simulations=config.num_simulations,
+                width=config.single_tree_width or 1,
+                max_depth=config.max_depth,
+            )
+            return _targets_from_tree(graph, state.legal_action_mask, tie_key, config, q_supervision_config)
+
+        return search_graph
+
     if config.single_tree_width is not None:
         from .single_tree_search import single_tree_search
 

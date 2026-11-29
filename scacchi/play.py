@@ -495,6 +495,7 @@ def make_selfplay(env, config, parallel: BatchParallel | None = None):
     use_fast_hex = (
         config.selfplay.search.kind == SearchKind.binned_thompson
         and config.selfplay.search.binned_thompson.single_tree_width is None
+        and not config.selfplay.search.binned_thompson.graph_search
         and bool(getattr(config.selfplay.search.binned_thompson, "fast_search", False))
         and config.selfplay.search.binned_thompson.network_kernel in ("int8", "cuda")
         and getattr(env, "id", None) == "hex"

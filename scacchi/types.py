@@ -412,6 +412,8 @@ class BinnedThompsonSearchConfig:
     # Opt in to a single board per device, with up to this many new leaves
     # per network call. None selects the ordinary batched-board search.
     single_tree_width: int | None = None
+    # Share equivalent positions at the same ply in each board's JAX search.
+    graph_search: bool = False
 
     def __post_init__(self) -> None:
         _require_ge("search.binned_thompson.num_simulations", self.num_simulations, 0)
@@ -433,6 +435,8 @@ class BinnedThompsonSearchConfig:
             raise ValueError("search.binned_thompson.network_kernel must be xla, cuda, fp8, int8 or int8_14")
         if self.search_kernel not in {"auto", "fused", "cuda", "xla"}:
             raise ValueError("search.binned_thompson.search_kernel must be auto, fused, cuda or xla")
+        if self.graph_search and self.search_kernel not in {"auto", "xla"}:
+            raise ValueError("binned graph_search requires search_kernel=xla or auto")
 
 
 @dataclass

@@ -67,6 +67,7 @@ def moves_from_checkpoint(
     *,
     seed: int = 0,
     single_tree_width: int | None = None,
+    graph_search: bool = False,
 ) -> tuple[str, ...]:
     config = config_from_checkpoint(checkpoint_path)
     if config.env.id != "hex" or config.env.board_size is None:
@@ -76,13 +77,15 @@ def moves_from_checkpoint(
         )
 
     search = config.selfplay.search
-    if single_tree_width is not None:
+    if graph_search or single_tree_width is not None:
         if search.kind != SearchKind.binned_thompson:
-            raise ValueError("--single-tree-width requires a binned Thompson checkpoint")
-        search = replace(
-            search,
-            binned_thompson=replace(search.binned_thompson, single_tree_width=single_tree_width),
-        )
+            raise ValueError("graph search and single-tree width require a binned Thompson checkpoint")
+        binned_config = search.binned_thompson
+        if graph_search:
+            binned_config = replace(binned_config, graph_search=True, search_kernel="xla")
+        if single_tree_width is not None:
+            binned_config = replace(binned_config, single_tree_width=single_tree_width)
+        search = replace(search, binned_thompson=binned_config)
     env = make_env(config.env.id, config.env.board_size)
     model = from_pretrained(str(checkpoint_path), env, rngs=nnx.Rngs(seed))
 
@@ -136,12 +139,15 @@ def _parser() -> argparse.ArgumentParser:
         "--single-tree-width", type=int,
         help="search one binned tree with up to this many fresh leaves per network call",
     )
+    parser.add_argument("--graph-search", action="store_true", help="share transposed positions in the JAX search")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    print(json.dumps(moves_from_checkpoint(args.checkpoint, seed=args.seed, single_tree_width=args.single_tree_width)))
+    moves = moves_from_checkpoint(args.checkpoint, seed=args.seed, single_tree_width=args.single_tree_width,
+                                  graph_search=args.graph_search)
+    print(json.dumps(moves))
 
 
 if __name__ == "__main__":
