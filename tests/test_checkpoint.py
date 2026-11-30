@@ -65,6 +65,33 @@ def test_nested_checkpoint_migrates_backup_kernel_to_search_kernel() -> None:
     assert config.eval.player_search.binned_thompson.search_kernel == "xla"
 
 
+def test_network_fields_drop_the_run_settings_that_do_not_describe_the_network() -> None:
+    """A run's loss and search settings may be refused today; its network must still load."""
+    stored = {
+        "run": {"seed": 3},
+        "env": {"id": "hex", "board_size": 10, "num_outcomes": 2},
+        "model": {"network": "aznet_binned", "num_channels": 64, "num_layers": 4, "bins": {"count": 11}},
+        "selfplay": {"search": {"kind": "binned_thompson", "binned_thompson": {"no_longer_an_option": 1}}},
+        "eval": {"player_search": {"kind": "binned_thompson"}},
+        "training": {
+            "regularization": {"dirichlet_concentration_clip": 5.0},
+            "losses": {"loss_mask_mode": "value", "value_outcome_weight": 1.0, "q_outcome_weight": 0.2},
+        },
+    }
+    with pytest.raises(Exception):
+        checkpoint._load_checkpoint_config(stored)
+
+    config = checkpoint._load_checkpoint_config(checkpoint._network_fields(stored))
+
+    assert (config.model.network, config.model.num_channels, config.model.num_layers) == ("aznet_binned", 64, 4)
+    assert config.model.bins.count == 11
+    assert (config.env.board_size, config.env.resolved_num_outcomes()) == (10, 2)
+    assert config.training.regularization.dirichlet_concentration_clip == 5.0
+    assert config.selfplay.search.kind == config.eval.player_search.kind == "binned_thompson"
+    flat = {"env_id": "hex", "board_size": 8, "network": "aznet_dirichlet"}
+    assert checkpoint._network_fields(flat) is flat
+
+
 def test_nested_checkpoint_migrates_legacy_search_blocks_to_total_simulations() -> None:
     config = checkpoint._load_checkpoint_config(
         {

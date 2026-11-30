@@ -443,12 +443,38 @@ def restore(
     return step + 1, rng_key, float(meta["hours"]), int(meta["frames"])
 
 
+def _network_fields(raw: dict[str, Any]) -> dict[str, Any]:
+    """The part of a stored run config that ``build_model`` reads.
+
+    A checkpoint stores the whole config of the run that wrote it, but its network depends only on the
+    model section, the environment and ``training.regularization``. The loss and the search of that run
+    say nothing about the network, and later code may refuse them, so they are left at their defaults.
+    The search kind stays because ``Config`` ties a binned or Dirichlet network to its kind of search.
+    """
+    if not ("model" in raw or "env" in raw or "run" in raw):
+        return raw  # pre-nested schema, migrated whole by _load_checkpoint_config
+    kept = {section: copy.deepcopy(raw[section]) for section in ("model", "env") if section in raw}
+    regularization = (raw.get("training") or {}).get("regularization")
+    if regularization is not None:
+        kept["training"] = {"regularization": copy.deepcopy(regularization)}
+    for section, search in (("selfplay", "search"), ("eval", "player_search")):
+        kind = ((raw.get(section) or {}).get(search) or {}).get("kind")
+        if kind is not None:
+            kept[section] = {search: {"kind": kind}}
+    return kept
+
+
 def from_pretrained(
     checkpoint_path: str,
     env: pgx.Env,
     rngs: nnx.Rngs | None = None,
 ) -> nnx.Module:
-    """Load a model from a checkpoint directory (no optimizer required)."""
+    """Load a model from a checkpoint directory (no optimizer required).
+
+    Only the network is rebuilt, from the fields of the stored config that describe it, so a run whose
+    loss or search settings are no longer accepted can still be loaded, for example as an opponent.
+    Resuming a run goes through ``restore`` and still validates the whole stored config.
+    """
     _suppress_orbax_logs()
     if rngs is None:
         rngs = nnx.Rngs(0)
@@ -463,7 +489,7 @@ def from_pretrained(
         meta_restored = manager.restore(
             step, args=ocp.args.Composite(meta=ocp.args.JsonRestore())
         )
-        config = _load_checkpoint_config(meta_restored["meta"]["config"])
+        config = _load_checkpoint_config(_network_fields(meta_restored["meta"]["config"]))
         model = build_model(
             config,
             num_actions=env.num_actions,
