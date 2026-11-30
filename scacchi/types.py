@@ -12,6 +12,10 @@ from omegaconf import DictConfig, OmegaConf
 class Network(StrEnum):
     aznet = "aznet"
     aznet_dirichlet = "aznet_dirichlet"
+    aznet_binned = "aznet_binned"
+    aznet_kata_conv = "aznet_kata_conv"
+    aznet_kata_transformer = "aznet_kata_transformer"
+    aznet_inkling = "aznet_inkling"
     boardlaw = "boardlaw"
     boardlaw_dirichlet = "boardlaw_dirichlet"
 
@@ -31,6 +35,7 @@ class SearchKind(StrEnum):
     policy = "policy"
     gumbel = "gumbel"
     dirichlet_thompson = "dirichlet_thompson"
+    binned_thompson = "binned_thompson"
 
 
 class PosteriorUpdateKind(StrEnum):
@@ -126,6 +131,18 @@ class EnvConfig:
 
 
 @dataclass
+class BinConfig:
+    """Evenly spaced atoms on [0, 1] that carry a belief over win probability."""
+
+    # Odd, so that 0, 0.5 and 1 are all atoms.
+    count: int = 9
+
+    def __post_init__(self) -> None:
+        if self.count < 3 or self.count % 2 != 1:
+            raise ValueError("model.bins.count must be odd and >= 3")
+
+
+@dataclass
 class ModelConfig:
     network: Network = Network.aznet
     num_channels: int = 128
@@ -141,6 +158,19 @@ class ModelConfig:
     dirichlet_concentration_floor: float | None = None
     dirichlet_initial_concentration: float | None = None
     rezero_kernel_init: RezeroKernelInit = RezeroKernelInit.variance_scaling
+    bins: BinConfig = field(default_factory=BinConfig)
+    fp8_training: bool = False
+    canonicalize_hex_color: bool = True
+    transformer_mid_channels: int | None = None
+    transformer_ffn_channels: int | None = None
+    transformer_heads: int = 4
+    transformer_inner_blocks: int = 2
+    transformer_qk_norm: bool = True
+    transformer_infer_chunk_size: int = 512
+    inkling_kv_heads: int = 2
+    inkling_passes: int = 1
+    inkling_gate_rank: int = 32
+    inkling_layers_per_block: int = 2
 
     def __post_init__(self) -> None:
         _require_gt(
@@ -345,15 +375,88 @@ class DirichletThompsonSearchConfig:
 
 
 @dataclass
+class BinnedThompsonSearchConfig:
+    num_simulations: int = 32
+    max_depth: int | None = None
+    root_policy_support: RootPolicySupport = RootPolicySupport.all_legal
+    policy_target_temperature: float = 1.0
+    # Which code runs the search. "fused": the whole search step (descent, Hex
+    # move, expansion, backup) as one CUDA kernel per simulation
+    # (scacchi.native_binned.search; Hex only). "cuda": the JAX search with the
+    # backup as one CUDA kernel (scacchi.native_binned; same trees as "fused").
+    # "xla": all JAX. "auto" defaults to JAX graph search. When graph search
+    # is disabled it picks the available tree backend. The kernels need a CUDA
+    # GPU, at most 128 moves and at most 129 atoms.
+    search_kernel: str = "auto"
+    # Lane cohorts of the fused search. 2 runs one half's network next to the
+    # other half's tree step (faster on large batches). Trees then match
+    # search_kernel=cuda only if cuDNN gives each position the same bits at half
+    # the batch size, which depends on the convolution algorithm it picks.
+    fused_cohorts: int = 1
+    # "xla" evaluates the network with the flax module; "cuda" with the kernels in
+    # scacchi.native_binned.network (AZBinnedNet, 128 channels, 6 blocks): same
+    # precision, f32 sums in another order, so outputs match to bf16 rounding.
+    # "fp8" and "int8" are the same kernels with the residual convolutions on
+    # 8-bit inputs, e4m3 floats or integers (approximations, for search only;
+    # training stays bf16). int8 is both closer to the bf16 network and faster;
+    # see scacchi/native_binned/network.py.
+    network_kernel: str = "xla"
+    fast_search: bool = False
+    subtree_reuse: bool = True
+    position_cache: bool = True
+    early_stop_prob: float = 0.96
+    early_stop_evpi: float = 0.0
+    min_stop_nodes: int = 10
+    playout_cap_prob: float = 1.0
+    fast_simulations: int = 8
+    # Opt in to a single board per device, with up to this many new leaves
+    # per network call. None selects the ordinary batched-board search.
+    single_tree_width: int | None = None
+    # Share equivalent positions at the same ply in each board's JAX search.
+    graph_search: bool | None = None
+    merge_transpositions: bool = True
+
+    @property
+    def uses_graph_search(self) -> bool:
+        if self.graph_search is not None:
+            return self.graph_search
+        return self.search_kernel in {"auto", "xla"}
+
+    def __post_init__(self) -> None:
+        _require_ge("search.binned_thompson.num_simulations", self.num_simulations, 0)
+        _require_ge("search.binned_thompson.single_tree_width", self.single_tree_width, 1)
+        _require_ge("search.binned_thompson.fused_cohorts", self.fused_cohorts, 1)
+        _require_ge("search.binned_thompson.min_stop_nodes", self.min_stop_nodes, 1)
+        _require_ge("search.binned_thompson.fast_simulations", self.fast_simulations, 0)
+        if self.max_depth is None:
+            self.max_depth = self.num_simulations
+        _require_ge("search.binned_thompson.max_depth", self.max_depth, int(self.num_simulations > 0))
+        _require_gt("search.binned_thompson.policy_target_temperature", self.policy_target_temperature, 0.0)
+        if not (0.0 <= float(self.early_stop_prob) <= 1.0):
+            raise ValueError("search.binned_thompson.early_stop_prob must be in [0, 1]")
+        if not (0.0 <= float(self.early_stop_evpi) <= 1.0):
+            raise ValueError("search.binned_thompson.early_stop_evpi must be in [0, 1]")
+        if not (0.0 < float(self.playout_cap_prob) <= 1.0):
+            raise ValueError("search.binned_thompson.playout_cap_prob must be in (0, 1]")
+        if self.network_kernel not in {"xla", "cuda", "fp8", "int8", "int8_14"}:
+            raise ValueError("search.binned_thompson.network_kernel must be xla, cuda, fp8, int8 or int8_14")
+        if self.search_kernel not in {"auto", "fused", "cuda", "xla"}:
+            raise ValueError("search.binned_thompson.search_kernel must be auto, fused, cuda or xla")
+        if self.graph_search and self.search_kernel not in {"auto", "xla"}:
+            raise ValueError("binned graph_search requires search_kernel=xla or auto")
+
+
+@dataclass
 class SearchConfig:
     kind: SearchKind = SearchKind.gumbel
     policy: PolicySearchConfig = field(default_factory=PolicySearchConfig)
     gumbel: GumbelSearchConfig = field(default_factory=GumbelSearchConfig)
     dirichlet_thompson: DirichletThompsonSearchConfig = field(default_factory=DirichletThompsonSearchConfig)
+    binned_thompson: BinnedThompsonSearchConfig = field(default_factory=BinnedThompsonSearchConfig)
 
-    def active(self) -> PolicySearchConfig | GumbelSearchConfig | DirichletThompsonSearchConfig:
+    def active(self) -> PolicySearchConfig | GumbelSearchConfig | DirichletThompsonSearchConfig | BinnedThompsonSearchConfig:
         return cast(
-            PolicySearchConfig | GumbelSearchConfig | DirichletThompsonSearchConfig,
+            PolicySearchConfig | GumbelSearchConfig | DirichletThompsonSearchConfig | BinnedThompsonSearchConfig,
             getattr(self, str(self.kind)),
         )
 
@@ -364,6 +467,9 @@ class ActionCommitmentConfig:
     # None reuses the updater selected by Dirichlet Thompson search.
     posterior_update: PosteriorUpdateKind | None = None
     posterior_sample_temperature: float = 1.0
+    # Optional ply-annealed sampling temperature (applied when step_count >= posterior_sample_temp_ply).
+    posterior_sample_temp_late: float | None = None
+    posterior_sample_temp_ply: int = 6
 
     def __post_init__(self) -> None:
         if (
@@ -375,12 +481,23 @@ class ActionCommitmentConfig:
                 "finite and > 0; got "
                 f"{self.posterior_sample_temperature}."
             )
+        if self.posterior_sample_temp_late is not None:
+            if (
+                not math.isfinite(self.posterior_sample_temp_late)
+                or self.posterior_sample_temp_late <= 0.0
+            ):
+                raise ValueError(
+                    "action_commitment.posterior_sample_temp_late must be "
+                    f"finite and > 0; got {self.posterior_sample_temp_late}."
+                )
+        _require_ge("action_commitment.posterior_sample_temp_ply", self.posterior_sample_temp_ply, 0)
 
 
 @dataclass
 class SelfplayConfig:
     batch_size: int = 1024
     max_num_steps: int = 256
+    persistent_envs: bool = False
     search: SearchConfig = field(default_factory=SearchConfig)
     action_commitment: ActionCommitmentConfig = field(
         default_factory=ActionCommitmentConfig
@@ -438,14 +555,27 @@ class TrainingLossConfig:
         ):
             _require_gt(name, value, -1.0)
 
-            
-        if self.value_outcome_weight != 0.0 or self.q_outcome_weight != 0.0 :
-            warnings.warn(
-                "with the rigorous math treatment documented in math.md; they should both be 0, instead got "
-                f"value_outcome_weight={self.value_outcome_weight}, "
-                f"q_outcome_weight={self.q_outcome_weight}."
+        # The outcome losses are for debugging only: they are not part of the
+        # objective in math.md, so a training run must not use them.
+        if self.value_outcome_weight != 0.0 or self.q_outcome_weight != 0.0:
+            raise ValueError(
+                "training.losses.value_outcome_weight and training.losses.q_outcome_weight must both be 0 "
+                "(the outcome losses are debug-only and inconsistent with the objective in math.md); got "
+                f"value_outcome_weight={self.value_outcome_weight}, q_outcome_weight={self.q_outcome_weight}."
             )
-            
+
+        # Only the search mask matches the objective in math.md: the Dirichlet
+        # search targets do not depend on the game outcome. ``value`` keeps
+        # only frames of finished games (dropping valid search targets and
+        # biasing toward short games) and averages over frames with no search
+        # target; ``pgx`` replicates the pgx AlphaZero surrogate loss.
+        if self.loss_mask_mode != LossMaskMode.search:
+            raise ValueError(
+                "training.losses.loss_mask_mode must be 'search' (the 'value' and 'pgx' masks are "
+                "debug-only and inconsistent with the objective in math.md); got "
+                f"loss_mask_mode={self.loss_mask_mode!r}."
+            )
+
     def active_dirichlet_weights(self) -> list[str]:
         weights = (
             ("value_dir_kl_weight", self.value_dir_kl_weight),
@@ -488,6 +618,11 @@ class TrainingConfig:
     lr_decay_after_iters: int | None = None
     lr_decay_factor: float = 1.0
     grad_clip_norm: float | None = None
+    muon_weight_decay: float = 0.0
+    symmetry_rot180: bool = False
+    symmetry_epochs: int = 1
+    lazy_minibatches: bool = False
+    last_step_diagnostics_only: bool = False
     losses: TrainingLossConfig = field(default_factory=TrainingLossConfig)
     regularization: TrainingRegularizationConfig = field(
         default_factory=TrainingRegularizationConfig
@@ -500,12 +635,15 @@ class TrainingConfig:
         _require_ge("training.lr_decay_after_iters", self.lr_decay_after_iters, 1)
         _require_gt("training.lr_decay_factor", self.lr_decay_factor, 0.0)
         _require_gt("training.grad_clip_norm", self.grad_clip_norm, 0.0)
+        _require_ge("training.muon_weight_decay", self.muon_weight_decay, 0.0)
+        _require_ge("training.symmetry_epochs", self.symmetry_epochs, 1)
 
 
 @dataclass
 class EvalConfig:
     interval: int = 5
     batch_size: int = 16
+    stratified_hex: bool = False
     player_search: SearchConfig = field(default_factory=SearchConfig)
     baseline_search: SearchConfig = field(default_factory=SearchConfig)
     player_action_commitment: ActionCommitmentConfig = field(
@@ -532,6 +670,7 @@ class WandbConfig:
 class LoggingConfig:
     interval: int = 1
     wandb: WandbConfig = field(default_factory=WandbConfig)
+    jsonl_path: str | None = None
 
 
 @dataclass
@@ -561,9 +700,16 @@ class TrainConfig:
 
     def __post_init__(self) -> None:
         dirichlet_networks = {Network.aznet_dirichlet, Network.boardlaw_dirichlet}
+        binned_networks = {
+            Network.aznet_binned,
+            Network.aznet_kata_conv,
+            Network.aznet_kata_transformer,
+            Network.aznet_inkling,
+        }
+        belief_networks = dirichlet_networks | binned_networks
         num_outcomes = self.env.resolved_num_outcomes()
         active_weights = self.training.losses.active_dirichlet_weights()
-        if self.model.network not in dirichlet_networks and active_weights:
+        if self.model.network not in belief_networks and active_weights:
             weights = ", ".join(active_weights)
             raise ValueError(
                 "Dirichlet loss weights require a Dirichlet network; "
@@ -575,6 +721,14 @@ class TrainConfig:
             ("selfplay.search", self.selfplay.search),
             ("eval.player_search", self.eval.player_search),
         ):
+            if search.kind == SearchKind.binned_thompson:
+                if self.model.network not in binned_networks:
+                    raise ValueError(f"{name}.kind=binned_thompson requires a binned network")
+            if self.model.network in binned_networks:
+                if num_outcomes != 2:
+                    raise ValueError("binned win-probability heads require env.num_outcomes=2")
+                if search.kind not in {SearchKind.binned_thompson, SearchKind.policy}:
+                    raise ValueError(f"{name} requires binned_thompson or policy search for binned heads")
             if search.kind == SearchKind.dirichlet_thompson:
                 assert self.model.network in dirichlet_networks, (
                     f"{name}.kind={search.kind!r} requires "
@@ -657,6 +811,7 @@ class TrainConfig:
         )
         if (
             categorical_head_loss_active
+            and self.model.network in dirichlet_networks
             and self.training.regularization.dirichlet_concentration_clip is None
         ):
             raise ValueError(
