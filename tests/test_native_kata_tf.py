@@ -12,7 +12,6 @@ from scacchi import binned
 from scacchi.envs import make_env
 from scacchi.native_binned._library import find_nvcc
 from scacchi.native_binned.kata_tf import (
-    _quant_nvfp4_row_blk16,
     apply_kata_tf,
     apply_kata_tf_compact,
     apply_kata_tf_sm120,
@@ -210,29 +209,25 @@ def test_kata_tf_large_batch_determinism_and_no_nan(side: int):
     not _kernel_available() or getattr(jax.devices()[0], "compute_capability", None) != "12.0",
     reason="requires SM 12.0 and nvcc",
 )
-@pytest.mark.parametrize("side,mode", [(5, "mxfp8"), (10, "nvfp4_ffn_l3"), (9, "nvfp4_rtn")])
-def test_sm120_full_and_compact_share_packed_layout(side, mode):
+@pytest.mark.parametrize("side", [5, 9, 10])
+def test_sm120_full_and_compact_share_packed_layout(side):
     env, model = _make_kata_tf(side, num_blocks=2, seed=11)
-    packed = pack_kata_tf_sm120(model, mode)
+    packed = pack_kata_tf_sm120(model, "mxfp8")
     obs = _random_obs(19, side)
     run = jax.jit(lambda weights, x: apply_kata_tf_sm120(weights, x, env.num_actions, 9))
     logits, v, q = run(packed, obs)
     repeated = run(packed, obs)
     for a, b in zip((logits, v, q), repeated, strict=True):
         np.testing.assert_array_equal(a, b)
-    if mode == "nvfp4_ffn_l3":
-        # Precision changes inside the projection kernel. A CTA must never
-        # overwrite a neighbor's input, including across a partial final chunk.
-        ids = (jnp.arange(1057) * 11) % len(obs)
-        for actual, expected in zip(run(packed, obs[ids]), (logits, v, q), strict=True):
-            np.testing.assert_array_equal(actual, expected[ids])
+    # A CTA must never overwrite a neighbor's input, including across a partial final chunk.
+    ids = (jnp.arange(1057) * 11) % len(obs)
+    for actual, expected in zip(run(packed, obs[ids]), (logits, v, q), strict=True):
+        np.testing.assert_array_equal(actual, expected[ids])
     ref = model(obs, train=False)
-    # Compare probability mass moved across whole distributions. Individual
-    # categorical bins can differ markedly under four-bit post-training quantization.
+    # Compare probability mass moved across whole distributions.
     for probs, target in [(v, ref.value_probs), (q, ref.action_probs)]:
         total_variation = 0.5 * jnp.abs(probs - target).sum(axis=-1)
-        bound = 0.13 if mode == "nvfp4_rtn" else 0.055
-        assert float(total_variation.mean()) < bound
+        assert float(total_variation.mean()) < 0.055
     np.testing.assert_allclose(jnp.sum(q, axis=-1), 1.0, atol=1e-5)
 
     use_cache = side == 5
@@ -251,34 +246,13 @@ def test_sm120_full_and_compact_share_packed_layout(side, mode):
     np.testing.assert_allclose(vc[:13], v[:13], atol=1e-5)
     np.testing.assert_allclose(qc[:13], q[:13], atol=1e-5)
 
-def test_fp4_weights_use_stored_scale_and_ties_to_even():
-    import ml_dtypes
-
-    rng = np.random.default_rng(17)
-    w = rng.normal(size=(24, 64)).astype(np.float32)
-    midpoints = np.array([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 6.0], np.float32)
-    w[0] = np.tile(np.concatenate([midpoints, -midpoints]), 4)
-    w[1] = 0
-    outer = np.maximum(np.abs(w).max(-1), 1e-12) / (6 * 448)
-    blocks = w.reshape(24, 4, 16)
-    sf = (np.abs(blocks).max(-1) / outer[:, None] / 6).clip(0, 448).astype(ml_dtypes.float8_e4m3fn)
-    scale = (sf.astype(np.float32) * outer[:, None])[..., None]
-    codes = np.divide(blocks, scale, where=scale != 0, out=np.zeros_like(blocks))
-    codes = codes.clip(-6, 6).astype(ml_dtypes.float4_e2m1fn).view(np.uint8).reshape(24, 32, 2)
-    expected = codes[..., 0] | (codes[..., 1] << 4)
-    for fn in (_quant_nvfp4_row_blk16, jax.jit(_quant_nvfp4_row_blk16)):
-        packed, stored, actual_outer = fn(jnp.asarray(w))
-        np.testing.assert_array_equal(packed, expected)
-        np.testing.assert_array_equal(stored, sf.view(np.uint8))
-        np.testing.assert_allclose(actual_outer, outer, rtol=1e-7)
-
 def test_sm120_search_rejects_resnet():
     env = make_env("hex", 5)
     model = AZBinnedNet(env.num_actions, env.observation_shape, num_channels=128,
                         num_blocks=6, dtype=jnp.bfloat16, bins=BinConfig(count=9), rngs=nnx.Rngs(0))
     cfg = SearchConfig(kind=SearchKind.binned_thompson,
-                       binned_thompson=BinnedThompsonSearchConfig(network_kernel="nvfp4_rtn"))
-    with pytest.raises(ValueError, match="nvfp4_rtn requires a supported flat AZKataTransformerBinnedNet"):
+                       binned_thompson=BinnedThompsonSearchConfig(network_kernel="mxfp8"))
+    with pytest.raises(ValueError, match="mxfp8 requires a supported flat AZKataTransformerBinnedNet"):
         make_search_player(env, model, cfg, ActionCommitmentConfig())
 
 

@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--games", type=int, default=256)
     parser.add_argument("--seed", type=int, default=13579)
     parser.add_argument("--modes", nargs="+", choices=("xla", "int8", *SM120_MODES),
-                        default=("int8", "nvfp4_rtn", "nvfp4_ffn_l3"))
+                        default=("int8",))
     args = parser.parse_args()
     if args.games < 2 or args.games % 2:
         parser.error("--games must be positive and even for color-balanced starts")

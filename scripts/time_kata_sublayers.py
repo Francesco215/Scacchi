@@ -29,7 +29,7 @@ def main():
     model = build_model(config, num_actions=env.num_actions, observation_shape=env.observation_shape, rngs=nnx.Rngs(0))
     graphdef, state = nnx.split(model)
     kernel = args.training
-    precision = kernel if kernel in {"int8", "int8_switchback", "nvfp4", "mxfp8"} else "bf16"
+    precision = kernel if kernel in {"int8", "int8_switchback", "mxfp8"} else "bf16"
     fused = kernel != "xla"
     idx = jnp.arange(81, dtype=jnp.int32)
     s_y = (idx // 9).astype(jnp.float32) - 4.0

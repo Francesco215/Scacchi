@@ -1363,8 +1363,6 @@ class AZKataTransformerBinnedNet(nnx.Module):
         self.dtype = dtype
         self.fp8_training = bool(fp8_training)
         self.training_kernel = training_kernel
-        if training_kernel == "nvfp4_ffn_l3" and num_blocks != 4:
-            raise ValueError("nvfp4_ffn_l3 requires four transformer blocks")
         self.canonicalize_hex_color = bool(canonicalize_hex_color)
         use_canon = (
             self.canonicalize_hex_color
@@ -1387,7 +1385,7 @@ class AZKataTransformerBinnedNet(nnx.Module):
             dtype != jnp.bfloat16 or height * width > 128 or mid_ch != 32 * num_heads
         ):
             raise ValueError("The fused training kernels require BF16, head dimension 32 and at most 128 positions")
-        if training_kernel in {"int8", "int8_switchback", "nvfp4", "mxfp8", "nvfp4_ffn_l3"} and ffn_ch % 32:
+        if training_kernel in {"int8", "int8_switchback", "mxfp8"} and ffn_ch % 32:
             raise ValueError("Quantized training requires an FFN width divisible by 32")
         if training_kernel in {"int8_fused", "int8_fused_core"} and (
             num_channels != 192 or mid_ch != 192 or num_heads != 6 or ffn_ch % 128 or inner_blocks != 1
@@ -1463,7 +1461,7 @@ class AZKataTransformerBinnedNet(nnx.Module):
         kernel = self.training_kernel if train else "xla"
         if kernel != "xla" and jax.default_backend() != "gpu":
             raise RuntimeError(f"transformer_training_kernel={kernel} requires a CUDA GPU")
-        if kernel in {"int8", "int8_fused", "int8_fused_core", "nvfp4", "mxfp8", "nvfp4_ffn_l3"} and training_key is None:
+        if kernel in {"int8", "int8_fused", "int8_fused_core", "mxfp8"} and training_key is None:
             raise ValueError("Quantized training requires a per-update training_key")
         if kernel == "persistent_bf16":
             seq = self._persistent_trunk(seq, s_x, s_y)
@@ -1476,15 +1474,12 @@ class AZKataTransformerBinnedNet(nnx.Module):
 
     def _apply_blocks(self, seq, s_x, s_y, kernel, training_key):
         for index, block in enumerate(self.blocks):
-            if kernel == "nvfp4_ffn_l3":
-                attn_precision = "mxfp8"
-                ffn_precision = "nvfp4" if index < 3 else "mxfp8"
-            elif kernel in {"int8_fused", "int8_fused_core"}:
+            if kernel in {"int8_fused", "int8_fused_core"}:
                 # Fused signed-INT8 kernels for both sublayers; int8_fused_core also swaps the BF16 attention
                 # core between the projections for the INT8/FP8 one.
                 attn_precision = ffn_precision = "int8_fused"
             else:
-                attn_precision = ffn_precision = kernel if kernel in {"int8", "int8_switchback", "nvfp4", "mxfp8"} else "bf16"
+                attn_precision = ffn_precision = kernel if kernel in {"int8", "int8_switchback", "mxfp8"} else "bf16"
             block_key = jax.random.fold_in(training_key, index) if training_key is not None else None
             seq = block(seq, s_x, s_y, attn_precision=attn_precision, ffn_precision=ffn_precision,
                         key=block_key, fused_attention=kernel != "xla",

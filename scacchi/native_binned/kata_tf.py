@@ -16,15 +16,10 @@ KATA_TF_HEADS = 6
 KATA_TF_HEAD_DIM = 32
 KATA_TF_SM120_BCHUNK = 1024
 
-# SM 12.0a Blackwell precision modes: (attn_prec, ffn_prec, last_mxfp8)
-# prec IDs: 0=NVFP4_46, 1=MXFP8, 2=NVFP4_RTN
+# The SM 12.0a Blackwell engine's precision modes, as the (attn_prec, ffn_prec, last_mxfp8) the kernel takes.
+# Precision id 1 is MXFP8, the only one that is packed.
 SM120_MODES: dict[str, tuple[int, int, int]] = {
     "mxfp8": (1, 1, 0),
-    "nvfp4": (0, 0, 0),
-    "nvfp4_rtn": (2, 2, 0),
-    "nvfp4_ffn": (1, 0, 0),
-    "nvfp4_l3": (0, 0, 1),
-    "nvfp4_ffn_l3": (1, 0, 1),
 }
 
 
@@ -407,44 +402,6 @@ def apply_kata_tf_compact(
     return out[0], out[1], PositionCache(keys=out[2], locks=out[3], v=out[4], q=out[5], wave=cache.wave)
 
 
-def _quant_nvfp4_row_blk16(w_nk: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Quantize [N, K] float32 weights into NVFP4 (e2m1x2 uint8 [N, K/2], ue4m3 sf [N, K/16], row outer f32 [N])."""
-    w = jnp.asarray(w_nk, dtype=jnp.float32)
-    n, k = w.shape
-    assert k % 16 == 0
-    row_max = jnp.maximum(jnp.max(jnp.abs(w), axis=-1), 1e-12)
-    # Map row_max -> 6 * 448 so every block scale <= 448 and uses full normal ue4m3 range.
-    w_outer = row_max / (6.0 * 448.0)  # [N]
-    block = w.reshape((n, k // 16, 16))
-    bmax = jnp.max(jnp.abs(block), axis=-1)
-    sf_raw = jnp.clip(bmax / w_outer[:, None] / 6.0, 0.0, 448.0)
-    sf_u8 = jax.lax.bitcast_convert_type(sf_raw.astype(jnp.float8_e4m3fn), jnp.uint8)
-
-    # Decode the stored E4M3 bits. XLA can eliminate float32 -> float8 ->
-    # float32 under fusion, which would quantize weights against a different
-    # scale than the one consumed by the block-scaled MMA.
-    exponent = (sf_u8 >> 3).astype(jnp.int32)
-    mantissa = (sf_u8 & 7).astype(jnp.float32)
-    sf = jnp.where(exponent == 0, mantissa / 512.0,
-                   jnp.exp2((exponent - 7).astype(jnp.float32)) * (1.0 + mantissa / 8.0))
-    scale = (sf * w_outer[:, None])[..., None]
-    magnitude = jnp.abs(block)
-    # Ties alternate between lower and upper codes for round-to-nearest-even.
-    mag_code = (
-        (magnitude > 0.25 * scale).astype(jnp.uint8)
-        + (magnitude >= 0.75 * scale).astype(jnp.uint8)
-        + (magnitude > 1.25 * scale).astype(jnp.uint8)
-        + (magnitude >= 1.75 * scale).astype(jnp.uint8)
-        + (magnitude > 2.50 * scale).astype(jnp.uint8)
-        + (magnitude >= 3.50 * scale).astype(jnp.uint8)
-        + (magnitude > 5.00 * scale).astype(jnp.uint8)
-    )
-    sign = (block < 0).astype(jnp.uint8) << 3
-    nib = jnp.where(scale > 0, sign | mag_code, jnp.uint8(0)).reshape(n, k // 2, 2)
-    packed = nib[..., 0] | (nib[..., 1] << jnp.uint8(4))
-    return packed, sf_u8, w_outer.astype(jnp.float32)
-
-
 def _quant_mxfp8_row_blk32(w_nk: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Quantize [N, K] float32 weights into MXFP8 (e4m3 uint8 [N, K], ue8m0 sf [N, K/32], ones outer f32 [N])."""
     w = jnp.asarray(w_nk, dtype=jnp.float32)
@@ -461,8 +418,8 @@ def _quant_mxfp8_row_blk32(w_nk: jax.Array) -> tuple[jax.Array, jax.Array, jax.A
     return q_u8, sf_u8, jnp.ones((n,), dtype=jnp.float32)
 
 
-def pack_kata_tf_sm120(model, kernel: str = "nvfp4_ffn") -> PackedKataTfSm120:
-    """Pack flat AZKataTransformerBinnedNet for the Blackwell SM 12.0a NVFP4/MXFP8 engine."""
+def pack_kata_tf_sm120(model, kernel: str = "mxfp8") -> PackedKataTfSm120:
+    """Pack flat AZKataTransformerBinnedNet for the Blackwell SM 12.0a MXFP8 engine."""
     if kernel not in SM120_MODES:
         raise ValueError(f"pack_kata_tf_sm120 unknown kernel {kernel!r}; expected one of {sorted(SM120_MODES)}")
     if not supports_kata_tf(model) or len(model.blocks) > 16:
@@ -499,10 +456,7 @@ def pack_kata_tf_sm120(model, kernel: str = "nvfp4_ffn") -> PackedKataTfSm120:
     for li, blk in enumerate(model.blocks):
         attn = blk.attns[0]
         ffn = blk.ffns[0]
-        a_is_mxfp8 = (attn_prec == 1) or (last_mxfp8 == 1 and li == num_layers - 1)
-        f_is_mxfp8 = (ffn_prec == 1) or (last_mxfp8 == 1 and li == num_layers - 1)
-        qa_fn = _quant_mxfp8_row_blk32 if a_is_mxfp8 else _quant_nvfp4_row_blk16
-        qf_fn = _quant_mxfp8_row_blk32 if f_is_mxfp8 else _quant_nvfp4_row_blk16
+        qa_fn = qf_fn = _quant_mxfp8_row_blk32
 
         ans = jnp.asarray(attn.norm.scale[...], dtype=jnp.float32)
         anb = jnp.asarray(attn.norm.bias[...], dtype=jnp.float32)
@@ -667,7 +621,7 @@ def apply_kata_tf_sm120(
     *,
     meta_static: tuple[int, int, int, int] | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Full Blackwell SM 12.0a NVFP4/MXFP8 forward pass."""
+    """Full Blackwell SM 12.0a MXFP8 forward pass."""
     from ._library import KATA_TF_SM120_NETWORK_TARGET, register_kata_tf_sm120_network
 
     register_kata_tf_sm120_network()
@@ -706,7 +660,7 @@ def apply_kata_tf_sm120_compact(
     use_cache: bool = True,
     meta_static: tuple[int, int, int, int] | None = None,
 ) -> tuple[jax.Array, jax.Array, PositionCache]:
-    """Compact dynamic-*d_boards SM 12.0a NVFP4/MXFP8 forward pass with PositionCache writeback."""
+    """Compact dynamic-*d_boards SM 12.0a MXFP8 forward pass with PositionCache writeback."""
     from ._library import KATA_TF_SM120_COMPACT_TARGET, register_kata_tf_sm120_compact
 
     register_kata_tf_sm120_compact()
@@ -759,7 +713,7 @@ def apply_kata_tf_sm120_compact(
 
 
 def make_kata_tf_evaluator(model, kernel: str = "int8"):
-    """`play_search.make_evaluator` for flat `AZKataTransformerBinnedNet` (INT8 or SM 12.0a NVFP4/MXFP8)."""
+    """`play_search.make_evaluator` for flat `AZKataTransformerBinnedNet` (INT8 or SM 12.0a MXFP8)."""
     from .. import binned
     from ..play_search import EvaluatorOutput
 

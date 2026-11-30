@@ -846,8 +846,8 @@ def make_search_player(
             evaluator = make_kata_tf_evaluator(model, nk)
         else:
             raise ValueError(
-                "network_kernel=cuda/fp8/int8/mxfp8/nvfp4* needs AZBinnedNet (128ch, 6 blocks), "
-                "flat AZKataTransformerBinnedNet (192ch, H=6, D=32; int8/mxfp8/nvfp4*), "
+                "network_kernel=cuda/fp8/int8/mxfp8 needs AZBinnedNet (128ch, 6 blocks), "
+                "flat AZKataTransformerBinnedNet (192ch, H=6, D=32; int8/mxfp8), "
                 "or unlooped AZInklingBinnedNet (192ch, H=6, KV=2, D=32; cuda/int8)"
             )
     search = make_search(

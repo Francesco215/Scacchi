@@ -9,33 +9,16 @@ from scacchi.native_binned.kata_tf_train_linear import training_linear
 
 requires_sm120 = pytest.mark.skipif(
     getattr(jax.devices()[0], "compute_capability", None) != "12.0",
-    reason="NVFP4 and MXFP8 training requires SM120",
+    reason="MXFP8 and signed INT8 training kernels require SM120",
 )
 
 
-def _reference(x, mode, activation):
-    block = 16 if mode == "nvfp4" else 32
-    v = x.reshape(x.shape[0], -1, block)
+def _reference(x):
+    """MXFP8: blocks of 32 values share a power-of-two scale, each value rounded to E4M3."""
+    v = x.reshape(x.shape[0], -1, 32)
     amax = np.abs(v).max(axis=-1, keepdims=True)
-    if mode == "mxfp8":
-        scale = np.exp2(np.ceil(np.log2(np.maximum(amax / 448, 2.0 ** -126))))
-        return ((v / scale).astype(ml_dtypes.float8_e4m3fn).astype(np.float32) * scale).reshape(x.shape)
-    peak = amax.max(axis=1, keepdims=True) if activation else np.max(amax)
-    outer = np.where(peak > 0, peak / (448 * (4 if activation else 6)), 1.0)
-    scaled = v / outer
-
-    def candidate(divisor):
-        scale = np.clip(amax / (outer * divisor), 1 / 512, 448)
-        scale = scale.astype(ml_dtypes.float8_e4m3fn).astype(np.float32)
-        q = np.clip(scaled / scale, -6, 6).astype(ml_dtypes.float4_e2m1fn)
-        return q.astype(np.float32) * scale * outer
-
-    q = candidate(6)
-    if activation:
-        alternate = candidate(4)
-        q = np.where(np.sum((alternate - v) ** 2, axis=-1, keepdims=True) <
-                     np.sum((q - v) ** 2, axis=-1, keepdims=True), alternate, q)
-    return q.reshape(x.shape)
+    scale = np.exp2(np.ceil(np.log2(np.maximum(amax / 448, 2.0 ** -126))))
+    return ((v / scale).astype(ml_dtypes.float8_e4m3fn).astype(np.float32) * scale).reshape(x.shape)
 
 
 def _relative_error(actual, expected):
@@ -43,8 +26,8 @@ def _relative_error(actual, expected):
 
 
 @requires_sm120
-@pytest.mark.parametrize("mode,rows,cols,outputs", [("nvfp4", 1053, 32, 96), ("mxfp8", 81, 64, 64)])
-def test_projection_and_mean_vjp_match_forward_operands(mode, rows, cols, outputs):
+@pytest.mark.parametrize("rows,cols,outputs", [(1053, 32, 96), (81, 64, 64)])
+def test_projection_and_mean_vjp_match_forward_operands(rows, cols, outputs):
     # 1053 tokens exercise split-K and its zero-padded tail. Widths of 32/96
     # exercise the partial second half of the packing kernel's 64-column tile.
     rng = np.random.default_rng(42)
@@ -53,13 +36,13 @@ def test_projection_and_mean_vjp_match_forward_operands(mode, rows, cols, output
     grad = rng.normal(size=(rows, outputs)).astype(np.float32)
     x[:4] = 0
     weight[0] = 0
-    qx = _reference(x, mode, activation=True)
-    qw = _reference(weight.T, mode, activation=False).T
+    qx = _reference(x)
+    qw = _reference(weight.T).T
     reference = (qx @ qw, grad @ qw.T, qx.T @ grad)
 
     @jax.jit
     def step(key, x, weight, grad):
-        out, pullback = jax.vjp(lambda a, b: training_linear(a, b, key, mode), x, weight)
+        out, pullback = jax.vjp(lambda a, b: training_linear(a, b, key, "mxfp8"), x, weight)
         return out, *pullback(grad)
 
     samples = [tuple(map(np.asarray, step(jax.random.key(i), x, weight, grad))) for i in range(24)]
@@ -79,13 +62,13 @@ def test_projection_and_mean_vjp_match_forward_operands(mode, rows, cols, output
 
 def test_projection_rejects_unaligned_channels_before_launch():
     with pytest.raises(ValueError, match="multiples of 32"):
-        training_linear(jnp.ones((2, 17)), jnp.ones((17, 32)), jax.random.key(0))
+        training_linear(jnp.ones((2, 17)), jnp.ones((17, 32)), jax.random.key(0), "mxfp8")
 
 
 def test_empty_board_batch_has_zero_weight_gradient():
     x, w = jnp.ones((0, 81, 32)), jnp.ones((32, 64))
     def project(w):
-        return training_linear(x, w, jax.random.key(0))
+        return training_linear(x, w, jax.random.key(0), "mxfp8")
     y, back = jax.vjp(project, w)
     assert y.shape == (0, 81, 64)
     np.testing.assert_array_equal(back(jnp.ones_like(y))[0], jnp.zeros_like(w))

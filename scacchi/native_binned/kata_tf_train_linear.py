@@ -1,5 +1,5 @@
 """SM120 signed INT8 and block-scaled training projections for the KataTransformer."""
-from functools import lru_cache, partial
+from functools import lru_cache
 from typing import NamedTuple
 
 import jax
@@ -30,44 +30,24 @@ def _chunk_size(tokens):
     return (tokens + 32 * groups - 1) // (32 * groups) * 32
 
 
-def _layouts(rows, cols, chunk, nvfp4=False):
+def _layouts(rows, cols, chunk):
     groups = (rows + chunk - 1) // chunk
-    shapes = (
-        (rows, cols // (2 if nvfp4 else 1)),
-        (rows, cols // (16 if nvfp4 else 32)),
-        (groups, cols, chunk),
-        (groups, cols, chunk // 32),
-    )
+    shapes = ((rows, cols), (rows, cols // 32), (groups, cols, chunk), (groups, cols, chunk // 32))
     return tuple(jax.ShapeDtypeStruct(shape, jnp.uint8) for shape in shapes)
 
 
-def _operands(buffers, nvfp4):
+def _operands(buffers):
     row_q, row_s, col_q, col_s = buffers
-    if nvfp4:
-        data = jax.lax.bitcast_convert_type(row_q, jnp.float4_e2m1fn)
-        row = _Operand(data.reshape(row_q.shape[0], -1), row_s.view(jnp.float8_e4m3fn))
-    else:
-        row = _Operand(row_q.view(jnp.float8_e4m3fn), row_s.view(jnp.float8_e8m0fnu))
+    row = _Operand(row_q.view(jnp.float8_e4m3fn), row_s.view(jnp.float8_e8m0fnu))
     transposed = _Operand(col_q.view(jnp.float8_e4m3fn), col_s.view(jnp.float8_e8m0fnu))
     return row, transposed
 
 
-def _pack(x, key, mode, *, activation):
+def _pack(x, key, *, activation):
     rows, cols = x.shape
     chunk = _chunk_size(rows) if activation else rows
-    nvfp4 = mode == "nvfp4"
-    if nvfp4:
-        magnitude = jnp.abs(x.astype(jnp.float32))
-        peak = jnp.max(magnitude, axis=-1, keepdims=True) if activation else jnp.max(magnitude)
-        # Reserve headroom for both Four Over Six candidates on activations.
-        outer = peak * (1.0 / (448 * (4 if activation else 6)))
-        outer = jnp.where(peak > 0, jnp.maximum(outer, jnp.finfo(jnp.float32).tiny), 1)
-    else:
-        outer = jnp.float32(1)
-    fn = jax.ffi.ffi_call(_pack_target(), _layouts(rows, cols, chunk, nvfp4))
-    fmt = 2 if nvfp4 and activation else int(nvfp4)
-    row, transposed = _operands(fn(x, outer, key, format=np.int64(fmt)), nvfp4)
-    return row, transposed, outer
+    fn = jax.ffi.ffi_call(_pack_target(), _layouts(rows, cols, chunk))
+    return _operands(fn(x, jnp.float32(1), key, format=np.int64(0)))   # format 0 is MXFP8, with no outer scale
 
 
 def _gemm(lhs, rhs, dtype):
@@ -85,29 +65,25 @@ def _gemm(lhs, rhs, dtype):
     return out if batched else out[0]
 
 
-def _forward(x, weight, key, mode):
+def _forward(x, weight, key):
     # Independent streams for the two transposed forward operands and the
     # two orientations of the cotangent used in the two backward GEMMs.
     seeds = jax.random.bits(key, (4,), jnp.uint32)
-    lhs, x_trans, x_outer = _pack(x, seeds[0], mode, activation=True)
-    rhs, w_trans, w_outer = _pack(weight.T, seeds[1], mode, activation=False)
-    if mode == "nvfp4":
-        out = (_gemm(lhs, rhs, x.dtype).astype(jnp.float32) * (x_outer * w_outer)).astype(x.dtype)
-    else:
-        out = _gemm(lhs, rhs, x.dtype)
-    return out, (x_trans, w_trans, seeds[2:], jnp.zeros((), x.dtype), jnp.zeros((), weight.dtype))
+    lhs, x_trans = _pack(x, seeds[0], activation=True)
+    rhs, w_trans = _pack(weight.T, seeds[1], activation=False)
+    return _gemm(lhs, rhs, x.dtype), (x_trans, w_trans, seeds[2:], jnp.zeros((), x.dtype), jnp.zeros((), weight.dtype))
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(3,))
-def _linear(x, weight, key, mode):
-    return _forward(x, weight, key, mode)[0]
+@jax.custom_vjp
+def _linear(x, weight, key):
+    return _forward(x, weight, key)[0]
 
 
-def _backward(mode, saved, grad):
+def _backward(saved, grad):
     x_trans, w_trans, seeds, x_token, weight_token = saved
     rows, cols = grad.shape
     fn = jax.ffi.ffi_call(register_kata_train_quant_grad(), _layouts(rows, cols, _chunk_size(rows)))
-    dy, dy_trans = _operands(fn(grad, seeds), False)
+    dy, dy_trans = _operands(fn(grad, seeds))
     rhs = _Operand(w_trans.values[0], w_trans.scales[0])
     dx = _gemm(dy, rhs, x_token.dtype)
     partials = _gemm(x_trans, dy_trans, jnp.float32)
@@ -227,9 +203,9 @@ def _switchback_backward(saved, grad):
 _switchback.defvjp(_switchback_forward, _switchback_backward)
 
 
-def training_linear(x, weight, key, mode="nvfp4"):
+def training_linear(x, weight, key, mode):
     """Project x[..., C] by weight[C, N] with the selected forward and backward precision."""
-    if mode not in ("nvfp4", "mxfp8", "int8", "int8_switchback"):
+    if mode not in ("mxfp8", "int8", "int8_switchback"):
         raise ValueError(f"Unsupported training precision: {mode!r}")
     if x.ndim < 2 or weight.ndim != 2 or x.shape[-1] != weight.shape[0]:
         raise ValueError("Expected x[..., C] and weight[C, N]")
@@ -245,5 +221,5 @@ def training_linear(x, weight, key, mode="nvfp4"):
             raise ValueError("Width exceeds the signed INT8 dot accumulation limit")
         y = _switchback(flat, weight) if mode == "int8_switchback" else _int8_linear(flat, weight, key)
     else:
-        y = _linear(flat, weight, key, mode)
+        y = _linear(flat, weight, key)
     return y.reshape(*x.shape[:-1], weight.shape[-1])

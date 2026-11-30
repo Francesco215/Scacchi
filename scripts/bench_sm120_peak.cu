@@ -85,40 +85,6 @@ __global__ void bench_mxfp8(float* out, int iters) {
   if (threadIdx.x == 0 && blockIdx.x == 0) out[0] = d[0][0] + d[1][0] + d[2][0] + d[3][0];
 }
 
-__global__ void bench_nvfp4(float* out, int iters) {
-  float d[4][4] = {};
-  uint32_t a[4] = {0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u};
-  uint32_t b[2] = {0x22222222u, 0x22222222u};
-  uint32_t sf = 0x38383838u;
-  uint16_t z = 0;
-  for (int i = 0; i < iters; ++i) {
-#pragma unroll
-    for (int j = 0; j < 4; ++j)
-      asm volatile("mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3 "
-                   "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3},%10,{%11,%12},%10,{%11,%12};\n"
-                   : "+f"(d[j][0]),"+f"(d[j][1]),"+f"(d[j][2]),"+f"(d[j][3])
-                   : "r"(a[0]),"r"(a[1]),"r"(a[2]),"r"(a[3]),"r"(b[0]),"r"(b[1]),"r"(sf),"h"(z),"h"(z));
-  }
-  if (threadIdx.x == 0 && blockIdx.x == 0) out[0] = d[0][0] + d[1][0] + d[2][0] + d[3][0];
-}
-
-__global__ void bench_mxfp4(float* out, int iters) {
-  float d[4][4] = {};
-  uint32_t a[4] = {0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u};
-  uint32_t b[2] = {0x22222222u, 0x22222222u};
-  uint32_t sf = 0x7f7f7f7fu;
-  uint16_t z = 0;
-  for (int i = 0; i < iters; ++i) {
-#pragma unroll
-    for (int j = 0; j < 4; ++j)
-      asm volatile("mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 "
-                   "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3},%10,{%11,%12},%10,{%11,%12};\n"
-                   : "+f"(d[j][0]),"+f"(d[j][1]),"+f"(d[j][2]),"+f"(d[j][3])
-                   : "r"(a[0]),"r"(a[1]),"r"(a[2]),"r"(a[3]),"r"(b[0]),"r"(b[1]),"r"(sf),"h"(z),"h"(z));
-  }
-  if (threadIdx.x == 0 && blockIdx.x == 0) out[0] = d[0][0] + d[1][0] + d[2][0] + d[3][0];
-}
-
 __global__ void bench_copy(const uint4* __restrict__ src, uint4* __restrict__ dst, size_t n) {
   size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
   size_t stride = (size_t)gridDim.x * blockDim.x;
@@ -159,8 +125,6 @@ int main() {
   run("FP8  (f32 acc)", [&]{ bench_fp8_f32<<<blocks, threads>>>((float*)d_out, iters); }, 2.0 * 16 * 8 * 32);
   run("FP8  (f16 acc)", [&]{ bench_fp8_f16<<<blocks, threads>>>((uint32_t*)d_out, iters); }, 2.0 * 16 * 8 * 32);
   run("MXFP8(f32 acc)", [&]{ bench_mxfp8<<<blocks, threads>>>((float*)d_out, iters); }, 2.0 * 16 * 8 * 32);
-  run("NVFP4(f32 acc)", [&]{ bench_nvfp4<<<blocks, threads>>>((float*)d_out, iters); }, 2.0 * 16 * 8 * 64);
-  run("MXFP4(f32 acc)", [&]{ bench_mxfp4<<<blocks, threads>>>((float*)d_out, iters); }, 2.0 * 16 * 8 * 64);
 
   // Measure GDDR7 copy bandwidth (512 MB buffer) and L2 copy bandwidth (32 MB buffer)
   auto run_bw = [&](const char* name, size_t bytes, int reps) {

@@ -228,7 +228,7 @@ def register_kata_tf_sm120_network() -> str:
     import jax
 
     if compute_capability() != "120a":
-        raise ValueError("NVFP4/MXFP8 KataTransformer inference requires CUDA compute capability 12.0")
+        raise ValueError("MXFP8 KataTransformer inference requires CUDA compute capability 12.0")
 
     library = load_library()
     jax.ffi.register_ffi_target(
@@ -245,7 +245,7 @@ def register_kata_tf_sm120_compact() -> str:
     import jax
 
     if compute_capability() != "120a":
-        raise ValueError("NVFP4/MXFP8 KataTransformer inference requires CUDA compute capability 12.0")
+        raise ValueError("MXFP8 KataTransformer inference requires CUDA compute capability 12.0")
 
     library = load_library()
     jax.ffi.register_ffi_target(
