@@ -219,9 +219,12 @@ def test_reservation_capacity_for_competing_paths():
             np.testing.assert_array_less(np.minimum(requested, capacity[:, action]) - 1, assigned)
 
 
-def test_width_one_never_proves_a_shallow_hex8_opening():
+@pytest.mark.parametrize("kernel", ["xla", pytest.param("cuda", marks=pytest.mark.skipif(
+    jax.default_backend() != "gpu", reason="the CUDA backup needs a GPU"))])
+def test_width_one_never_proves_a_shallow_hex8_opening(kernel):
     # Regress a singleton CUDA WHILE capture that reported a win in one move
-    # with only four stones per player. This invariant also holds on CPU.
+    # with only four stones per player. This invariant also holds on CPU, and
+    # with either backup.
     from scacchi.envs import make_env
 
     env = make_env('hex', 8)
@@ -239,7 +242,7 @@ def test_width_one_never_proves_a_shallow_hex8_opening():
 
     @jax.jit
     def run(st, key):
-        tree = single_tree_search(env, flat_evaluator, st, key, num_simulations=8, max_depth=2, width=1)
+        tree = single_tree_search(env, flat_evaluator, st, key, num_simulations=8, max_depth=2, width=1, kernel=kernel)
         return tree.parents, tree.node_categorical_outcome[:, 0]
 
     for seed in (0, 2, 5):

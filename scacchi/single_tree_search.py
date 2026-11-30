@@ -322,9 +322,11 @@ def _backward(tree, frontier, depth, descendant_count, parents, live, points, ke
     return tree, counts, frontier
 
 
-def single_tree_search(env, evaluator, state, key, *, num_simulations, width, max_depth=None,
-                       kernel="xla", prediction=None) -> Tree:
+def single_tree_search(env, evaluator, state, key, *, num_simulations, width, kernel, max_depth=None,
+                       prediction=None) -> Tree:
     """Search one board (batch dimension 1) using up to `width` new leaves per evaluation.
+
+    `kernel` names the code that runs the weighted-sum backup, "xla" or "cuda"; the caller always says which.
 
     The budget counts distinct fresh edges. Search stops early on a proof or exhaustion
     of the depth-limited frontier. Padding repeats a valid board only inside the
