@@ -17,7 +17,7 @@ import pgx
 from flax import nnx
 
 from .network import build_model
-from .types import Config, config_to_dict, game_symmetry, load_config
+from .types import Config, config_to_dict, load_config
 
 
 def _suppress_orbax_logs() -> None:
@@ -147,94 +147,6 @@ def _rng_key_from_checkpoint_value(value: Any, template: jax.Array) -> jax.Array
     return jnp.asarray(value, dtype=template.dtype)
 
 
-_FAST_SEARCH_OPTIONS = (
-    "subtree_reuse", "position_cache", "early_stop_prob", "early_stop_evpi", "min_stop_nodes", "playout_cap_prob",
-    "fast_simulations",
-)
-_OLD_BINNED_SEARCH_OPTIONS = (
-    "search_kernel", "backup_kernel", "graph_search", "single_tree_width", "fast_search", "fused_cohorts",
-    "merge_transpositions", "env_kernel", *_FAST_SEARCH_OPTIONS,
-)
-
-
-def _migrate_binned_search(settings: dict[str, Any], *, hex_env: bool, selfplay: bool) -> None:
-    """Name the search that a stored run's flat binned options used to select.
-
-    Before ``binned_thompson.kind`` the search was picked by a combination of options, in this order:
-    the graph search, the single-tree search, the fast Hex search, then the fused or the tree search
-    by ``search_kernel``. ``auto`` picked the fused search on Hex and the CUDA backup on other games.
-    A stored config without a ``graph_search`` key was written before the graph search existed, where
-    ``auto`` and ``xla`` meant a tree. Evaluation never kept a subtree or capped playouts.
-    """
-    if "kind" in settings or not any(option in settings for option in _OLD_BINNED_SEARCH_OPTIONS):
-        return
-    earlier_name = settings.pop("backup_kernel", None)
-    kernel = settings.pop("search_kernel", None) or earlier_name or "auto"
-    has_graph_search = "graph_search" in settings
-    graph_search = settings.pop("graph_search", None)
-    width = settings.pop("single_tree_width", None)
-    fast_search = bool(settings.pop("fast_search", False))
-    cohorts = settings.pop("fused_cohorts", 1)
-    merge_transpositions = settings.pop("merge_transpositions", True)
-    env_kernel = settings.pop("env_kernel", "xla")
-    fast = {option: settings.pop(option) for option in _FAST_SEARCH_OPTIONS if option in settings}
-    if not selfplay:
-        fast["subtree_reuse"] = False
-        fast["playout_cap_prob"] = 1.0
-
-    uses_graph = graph_search if graph_search is not None else (has_graph_search and kernel in {"auto", "xla"})
-    cuda_backup = "xla" if kernel == "xla" else "cuda"
-    if uses_graph:
-        kind = "graph"
-    elif width is not None:
-        kind = "single_tree"
-    elif fast_search:
-        kind = "fast"
-    elif kernel == "fused" or (kernel == "auto" and hex_env):
-        kind = "fused"
-    else:
-        kind = "tree"
-    settings.update(
-        kind=kind,
-        graph={"width": 1 if width is None else width, "merge_transpositions": merge_transpositions},
-        single_tree={"width": 1 if width is None else width, "backup_kernel": cuda_backup},
-        tree={"backup_kernel": cuda_backup, "env_kernel": env_kernel},
-        fused={"cohorts": cohorts},
-        fast=fast,
-    )
-
-
-def _migrate_training_loop(training: dict[str, Any]) -> None:
-    """Name the training loop that a stored run's two flags used to select.
-
-    ``lazy_minibatches`` and ``last_step_diagnostics_only`` were only ever set together, and together
-    they are ``loop: fast``. One without the other has no equivalent and is refused, not approximated.
-    """
-    if "loop" in training or not ({"lazy_minibatches", "last_step_diagnostics_only"} & training.keys()):
-        return
-    lazy = bool(training.pop("lazy_minibatches", False))
-    last_step = bool(training.pop("last_step_diagnostics_only", False))
-    if lazy != last_step:
-        raise ValueError(
-            "the stored run set only one of training.lazy_minibatches and training.last_step_diagnostics_only; "
-            "that combination is no longer a training loop"
-        )
-    training["loop"] = "fast" if lazy else "full"
-
-
-def _migrate_training_symmetry(training: dict[str, Any], env_id: str) -> None:
-    """Say whether a stored run's two flags applied its game's symmetry.
-
-    ``symmetry_d4`` applied on Go and ``symmetry_rot180`` on Hex; a flag for the other game did nothing.
-    """
-    if "symmetry" in training or not ({"symmetry_rot180", "symmetry_d4"} & training.keys()):
-        return
-    flag = {"rot180": training.pop("symmetry_rot180", False), "d4": training.pop("symmetry_d4", False)}
-    training["symmetry"] = bool(flag.get(game_symmetry(env_id), False))
-    if not training["symmetry"]:
-        training["symmetry_epochs"] = 1
-
-
 def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
     """Load current or pre-nested-schema checkpoint metadata.
 
@@ -257,17 +169,7 @@ def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
                     "legacy",
                 )
 
-        hex_env = (migrated.get("env") or {}).get("id") == "hex"
-        stored_eval = migrated.get("eval")
-        if isinstance(stored_eval, dict):
-            # Evaluation on Hex and Go always balances the first move now; the flags that turned it on are gone.
-            for flag in ("stratified_hex", "stratified_eval", "stratified"):
-                stored_eval.pop(flag, None)
-        if isinstance(migrated.get("training"), dict):
-            _migrate_training_loop(migrated["training"])
-            _migrate_training_symmetry(migrated["training"], str((migrated.get("env") or {}).get("id") or ""))
-
-        def migrate_search(search: Any, *, selfplay: bool = False) -> None:
+        def migrate_search(search: Any) -> None:
             if not isinstance(search, dict):
                 return
             settings = search.get("dirichlet_thompson")
@@ -363,9 +265,6 @@ def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
                         },
                         "numerical": numerical,
                     }
-            binned_thompson = search.get("binned_thompson")
-            if isinstance(binned_thompson, dict):
-                _migrate_binned_search(binned_thompson, hex_env=hex_env, selfplay=selfplay)
             gumbel = search.get("gumbel")
             if isinstance(gumbel, dict):
                 for stale in (
@@ -379,7 +278,7 @@ def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
         migrate_search(migrated.get("search"))
         selfplay = migrated.get("selfplay")
         if isinstance(selfplay, dict):
-            migrate_search(selfplay.get("search"), selfplay=True)
+            migrate_search(selfplay.get("search"))
         eval_config = migrated.get("eval")
         if isinstance(eval_config, dict):
             migrate_search(eval_config.get("player_search"))
