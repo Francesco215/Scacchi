@@ -706,14 +706,17 @@ class TrainingLoop(StrEnum):
     fast = "fast"
 
 
-class TrainingSymmetry(StrEnum):
-    """The board symmetry applied to each minibatch. Exactly one; a game without it is an error."""
+def game_symmetry(env_id: str) -> str | None:
+    """The symmetry of a game's board that training applies, or None for a game that has none here.
 
-    none = "none"
-    # The 180-degree rotation of the Hex board (Z_2).
-    rot180 = "rot180"
-    # The eight symmetries of the Go board (D_4).
-    d4 = "d4"
+    Each game has its own: "rot180" is the 180-degree rotation of the Hex board (Z_2; its reflections
+    swap the two players' goals), "d4" the eight symmetries of the Go board (D_4).
+    """
+    if env_id == "hex":
+        return "rot180"
+    if env_id == "go" or env_id.startswith("go_"):
+        return "d4"
+    return None
 
 
 @dataclass
@@ -726,8 +729,9 @@ class TrainingConfig:
     grad_clip_norm: float | None = None
     muon_weight_decay: float = 0.0
     muon_lr_multiplier: float | None = None
-    symmetry: TrainingSymmetry = TrainingSymmetry.none
-    # Passes over an iteration's data, each row in a different orientation. Needs a symmetry.
+    # Apply the game's own board symmetry to each minibatch (game_symmetry above says which).
+    symmetry: bool = False
+    # Passes over an iteration's data, each row in a different orientation. Needs symmetry.
     symmetry_epochs: int = 1
     loop: TrainingLoop = TrainingLoop.full
     losses: TrainingLossConfig = field(default_factory=TrainingLossConfig)
@@ -745,8 +749,8 @@ class TrainingConfig:
         _require_gt("training.grad_clip_norm", self.grad_clip_norm, 0.0)
         _require_ge("training.muon_weight_decay", self.muon_weight_decay, 0.0)
         _require_ge("training.symmetry_epochs", self.symmetry_epochs, 1)
-        if self.symmetry == TrainingSymmetry.none and self.symmetry_epochs != 1:
-            raise ValueError(f"training.symmetry_epochs={self.symmetry_epochs} needs training.symmetry=rot180 or d4")
+        if not self.symmetry and self.symmetry_epochs != 1:
+            raise ValueError(f"training.symmetry_epochs={self.symmetry_epochs} needs training.symmetry=true")
 
 
 @dataclass
@@ -830,13 +834,11 @@ class TrainConfig:
                 raise ValueError(f"eval.stratified=true supports Hex and Go; got env.id={self.env.id!r}")
             if self.eval.batch_size % 2:
                 raise ValueError(f"eval.stratified=true needs an even eval.batch_size; got {self.eval.batch_size}")
-        symmetry = self.training.symmetry
-        if symmetry != TrainingSymmetry.none and self.training.loop != TrainingLoop.fast:
-            raise ValueError(f"training.symmetry={symmetry} needs training.loop=fast, the loop that applies it")
-        if symmetry == TrainingSymmetry.rot180 and self.env.id != "hex":
-            raise ValueError(f"training.symmetry=rot180 is the rotation of the Hex board; got env.id={self.env.id!r}")
-        if symmetry == TrainingSymmetry.d4 and not (self.env.id == "go" or self.env.id.startswith("go_")):
-            raise ValueError(f"training.symmetry=d4 is the symmetry group of the Go board; got env.id={self.env.id!r}")
+        if self.training.symmetry:
+            if self.training.loop != TrainingLoop.fast:
+                raise ValueError("training.symmetry=true needs training.loop=fast, the loop that applies it")
+            if game_symmetry(self.env.id) is None:
+                raise ValueError(f"training.symmetry=true: no board symmetry is defined for env.id={self.env.id!r} (Hex and Go have one)")
         active_weights = self.training.losses.active_dirichlet_weights()
         if self.model.network not in belief_networks and active_weights:
             weights = ", ".join(active_weights)

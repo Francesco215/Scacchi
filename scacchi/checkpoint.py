@@ -17,7 +17,7 @@ import pgx
 from flax import nnx
 
 from .network import build_model
-from .types import Config, config_to_dict, load_config
+from .types import Config, config_to_dict, game_symmetry, load_config
 
 
 def _suppress_orbax_logs() -> None:
@@ -223,20 +223,15 @@ def _migrate_training_loop(training: dict[str, Any]) -> None:
 
 
 def _migrate_training_symmetry(training: dict[str, Any], env_id: str) -> None:
-    """Name the symmetry that a stored run's two flags applied.
+    """Say whether a stored run's two flags applied its game's symmetry.
 
     ``symmetry_d4`` applied on Go and ``symmetry_rot180`` on Hex; a flag for the other game did nothing.
     """
     if "symmetry" in training or not ({"symmetry_rot180", "symmetry_d4"} & training.keys()):
         return
-    rot180 = bool(training.pop("symmetry_rot180", False))
-    d4 = bool(training.pop("symmetry_d4", False))
-    if d4 and (env_id == "go" or env_id.startswith("go_")):
-        training["symmetry"] = "d4"
-    elif rot180 and env_id == "hex":
-        training["symmetry"] = "rot180"
-    else:
-        training["symmetry"] = "none"
+    flag = {"rot180": training.pop("symmetry_rot180", False), "d4": training.pop("symmetry_d4", False)}
+    training["symmetry"] = bool(flag.get(game_symmetry(env_id), False))
+    if not training["symmetry"]:
         training["symmetry_epochs"] = 1
 
 

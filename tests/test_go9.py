@@ -28,7 +28,7 @@ def test_go9_binned_config_selects_binary_outcomes():
     assert config.env.resolved_num_outcomes() == 2
     assert config.model.network == "aznet_kata_conv"
     assert config.model.bins.count == 9
-    assert config.training.symmetry == "d4"
+    assert config.training.symmetry is True
     assert config.eval.stratified is True
     assert config.eval.baseline == "pgx"
     assert config.eval.baseline_id == "go_9x9_v0"

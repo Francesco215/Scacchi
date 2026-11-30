@@ -11,7 +11,7 @@ from .network import AZBinnedNet
 from .play import make_selfplay
 from .play import TrainingSamples
 from .distributed import DISABLED_BATCH_PARALLEL, BatchParallel, assert_batch_axis_sharded
-from .types import Config, TrainingLoop, TrainingSymmetry
+from .types import Config, TrainingLoop, game_symmetry
 
 
 def _muon_weight_dimension_numbers(params: Any) -> Any:
@@ -190,7 +190,7 @@ def build_optimizer(model: nnx.Module, config: Config) -> nnx.Optimizer:
     if config.training.lr_decay_after_iters is not None and config.training.lr_decay_factor != 1.0:
         rows_per_iteration = max(1, config.selfplay.batch_size * config.selfplay.max_num_steps)
         updates_per_iteration = max(1, rows_per_iteration // config.training.batch_size)
-        if config.training.symmetry != TrainingSymmetry.none:
+        if config.training.symmetry:
             updates_per_iteration *= config.training.symmetry_epochs
         if config.training.max_updates_per_iter is not None:
             updates_per_iteration = min(updates_per_iteration, config.training.max_updates_per_iter)
@@ -409,8 +409,11 @@ def _train_minibatches_fast(
     batch_size, num_steps = samples.obs.shape[:2]
     total_rows = batch_size * num_steps
     train_bs = int(config.training.batch_size)
-    use_d4 = config.training.symmetry == TrainingSymmetry.d4
-    use_rot180 = config.training.symmetry == TrainingSymmetry.rot180
+    symmetry = game_symmetry(config.env.id) if config.training.symmetry else None
+    if config.training.symmetry and symmetry is None:
+        raise ValueError(f"training.symmetry=true: no board symmetry is defined for env.id={config.env.id!r}")
+    use_d4 = symmetry == "d4"
+    use_rot180 = symmetry == "rot180"
     epochs = config.training.symmetry_epochs
     updates_per_epoch = total_rows // train_bs
     if updates_per_epoch < 1:
