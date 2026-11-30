@@ -342,18 +342,19 @@ def _play_training_fast_hex(
     from .types import RootPolicySupport
 
     bt_cfg = config.selfplay.search.binned_thompson
+    fast_cfg = bt_cfg.fast
     q_sup_cfg = config.training.losses.q_supervision
     action_committer = make_action_committer(config.selfplay.action_commitment, None)
 
     nk = bt_cfg.network_kernel
     if supports(model):
         if nk != "int8":
-            raise ValueError("fast_search for AZBinnedNet requires network_kernel='int8'")
+            raise ValueError("search.binned_thompson.kind=fast for AZBinnedNet requires network_kernel='int8'")
         packed = pack(model, "int8")
         layers_per_block = 2
     elif supports_inkling(model):
         if nk not in ("int8", "cuda"):
-            raise ValueError("fast_search for AZInklingBinnedNet requires network_kernel in ('int8', 'cuda')")
+            raise ValueError("search.binned_thompson.kind=fast for AZInklingBinnedNet requires network_kernel in ('int8', 'cuda')")
         packed, layers_per_block = pack_inkling(model, nk)
     elif supports_kata_tf(model):
         if nk == "int8":
@@ -361,11 +362,11 @@ def _play_training_fast_hex(
         elif nk in SM120_MODES:
             packed = pack_kata_tf_sm120(model, nk)
         else:
-            raise ValueError("fast_search for flat AZKataTransformerBinnedNet requires network_kernel='int8' or an SM120 mode")
+            raise ValueError("search.binned_thompson.kind=fast for flat AZKataTransformerBinnedNet requires network_kernel='int8' or an SM120 mode")
         layers_per_block = 1
     else:
         raise ValueError(
-            "fast_search requires AZBinnedNet (128ch, 6 ResNet-v2 blocks), "
+            "search.binned_thompson.kind=fast requires AZBinnedNet (128ch, 6 ResNet-v2 blocks), "
             "flat AZKataTransformerBinnedNet (192ch, H=6, D=32), "
             "or unlooped AZInklingBinnedNet (192ch, H=6, KV=2, D=32)"
         )
@@ -377,7 +378,7 @@ def _play_training_fast_hex(
     max_depth = int(bt_cfg.max_depth if bt_cfg.max_depth is not None else num_sims)
 
     tree_carry0 = empty_fast_tree_carry(batch_size, num_sims, num_actions, atoms, cells)
-    cache0 = empty_position_cache(num_actions, atoms, enabled=bt_cfg.position_cache)
+    cache0 = empty_position_cache(num_actions, atoms, enabled=fast_cfg.position_cache)
     step_env = jax.vmap(auto_reset(env.step, env.init))
 
     def step_fn(carry, key):
@@ -391,9 +392,9 @@ def _play_training_fast_hex(
         observation = st.observation
         legal_action_mask = st.legal_action_mask
 
-        if bt_cfg.playout_cap_prob < 1.0:
-            full_mask = jax.random.bernoulli(cap_key, bt_cfg.playout_cap_prob, (batch_size,))
-            lane_caps = jnp.where(full_mask, num_sims + 1, int(bt_cfg.fast_simulations) + 1)
+        if fast_cfg.playout_cap_prob < 1.0:
+            full_mask = jax.random.bernoulli(cap_key, fast_cfg.playout_cap_prob, (batch_size,))
+            lane_caps = jnp.where(full_mask, num_sims + 1, int(fast_cfg.fast_simulations) + 1)
         else:
             full_mask = None
             lane_caps = None
@@ -408,11 +409,11 @@ def _play_training_fast_hex(
             tree_carry=tree_carry,
             cache=cache,
             lane_caps=lane_caps,
-            subtree_reuse=bt_cfg.subtree_reuse,
-            use_cache=bt_cfg.position_cache,
-            early_stop_prob=bt_cfg.early_stop_prob,
-            early_stop_evpi=float(getattr(bt_cfg, "early_stop_evpi", 0.0)),
-            min_stop_nodes=bt_cfg.min_stop_nodes,
+            subtree_reuse=fast_cfg.subtree_reuse,
+            use_cache=fast_cfg.position_cache,
+            early_stop_prob=fast_cfg.early_stop_prob,
+            early_stop_evpi=fast_cfg.early_stop_evpi,
+            min_stop_nodes=fast_cfg.min_stop_nodes,
             support_search_evidence=(bt_cfg.root_policy_support == RootPolicySupport.search_evidence),
             policy_target_temperature=bt_cfg.policy_target_temperature,
             layers_per_block=layers_per_block,
@@ -476,12 +477,17 @@ def _play_training_fast_hex(
 
 
 def make_selfplay(env, config, parallel: BatchParallel | None = None):
-    from .binned_search import _kernels_available, require_native_env_step
-    from .types import SearchKind
+    from .binned_search import check_binned_search
+    from .types import BinnedSearchKind, SearchKind
 
     parallel = DISABLED_BATCH_PARALLEL if parallel is None else parallel
+    # The fast Hex search is the one search that keeps state between moves, so it has its own rollout.
+    fast_hex = (
+        config.selfplay.search.kind == SearchKind.binned_thompson
+        and config.selfplay.search.binned_thompson.kind == BinnedSearchKind.fast
+    )
     if config.selfplay.search.kind == SearchKind.binned_thompson:
-        require_native_env_step(env, config.selfplay.search.binned_thompson)
+        check_binned_search(env, config.selfplay.search.binned_thompson, stateful=fast_hex)
 
     def training_player(model: nnx.Module):
         return make_search_player(
@@ -499,22 +505,9 @@ def make_selfplay(env, config, parallel: BatchParallel | None = None):
         )
 
     max_num_steps = int(config.selfplay.max_num_steps)
-    persistent = bool(getattr(config.selfplay, "persistent_envs", False))
-    from .native_binned.kata_tf import SM120_MODES
+    persistent = config.selfplay.persistent_envs
 
-    use_fast_hex = (
-        config.selfplay.search.kind == SearchKind.binned_thompson
-        and config.selfplay.search.binned_thompson.single_tree_width is None
-        and not config.selfplay.search.binned_thompson.uses_graph_search
-        and bool(getattr(config.selfplay.search.binned_thompson, "fast_search", False))
-        and (config.selfplay.search.binned_thompson.network_kernel in ("int8", "cuda")
-             or config.selfplay.search.binned_thompson.network_kernel in SM120_MODES)
-        and getattr(env, "id", None) == "hex"
-        and int(env.num_actions) <= 128
-        and _kernels_available()
-    )
-
-    if not persistent and not use_fast_hex:
+    if not persistent and not fast_hex:
         # Search always receives a device-local batch.  This avoids collectives in
         # MCTX's dynamic gather/scatter loops, and keeps local and multi-device
         # execution on precisely the same JAX path.
@@ -569,26 +562,16 @@ def make_selfplay(env, config, parallel: BatchParallel | None = None):
         if not persistent:
             rng_key, init_key = jax.random.split(rng_key)
             env_state = jax.vmap(env.init)(jax.random.split(init_key, local_batch_size))
-        if use_fast_hex:
-            from .native_binned.inkling import supports_inkling
-            from .native_binned.kata_tf import supports_kata_tf
-            from .native_binned.network import supports as supports_resnet
-
-            nk = config.selfplay.search.binned_thompson.network_kernel
-            if (
-                (supports_resnet(model) and nk == "int8")
-                or (supports_inkling(model) and nk in ("int8", "cuda"))
-                or (supports_kata_tf(model) and (nk == "int8" or nk in SM120_MODES))
-            ):
-                return _play_training_fast_hex(
-                    env,
-                    model,
-                    env_state,
-                    rng_key,
-                    batch_size=local_batch_size,
-                    max_num_steps=max_num_steps,
-                    config=config,
-                )
+        if fast_hex:
+            return _play_training_fast_hex(
+                env,
+                model,
+                env_state,
+                rng_key,
+                batch_size=local_batch_size,
+                max_num_steps=max_num_steps,
+                config=config,
+            )
         player = training_player(model)
         step_keys = jax.random.split(rng_key, max_num_steps)
         next_state, data = jax.lax.scan(

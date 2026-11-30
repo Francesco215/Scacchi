@@ -25,6 +25,7 @@ from scacchi.play_search import make_search_player
 from scacchi.types import (
     ActionCommitmentConfig,
     BinConfig,
+    BinnedFastSearchConfig,
     BinnedThompsonSearchConfig,
     SearchConfig,
     SearchKind,
@@ -191,12 +192,12 @@ def test_inkling_compact_and_fast_search_with_evpi_and_cache():
     assert bool(jnp.all(jnp.isfinite(s1.value_alpha)))
     assert int(jnp.sum(cache.locks >= 2)) >= filled0
 
-    # Also verify make_search_player routes AZInklingBinnedNet to make_inkling_evaluator + fast_search.
+    # Also verify make_search_player routes AZInklingBinnedNet to make_inkling_evaluator + the fast search.
     search_cfg = SearchConfig(
         kind=SearchKind.binned_thompson,
         binned_thompson=BinnedThompsonSearchConfig(
-            num_simulations=8, search_kernel="fused", network_kernel="int8",
-            fast_search=True, early_stop_evpi=0.005,
+            num_simulations=8, network_kernel="int8",
+            kind="fast", fast=BinnedFastSearchConfig(early_stop_evpi=0.005),
         ),
     )
     player = make_search_player(env, model, search_cfg, ActionCommitmentConfig())

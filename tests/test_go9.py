@@ -129,7 +129,7 @@ def test_go9_kataconv_training_iteration_smoke():
                 "selfplay.max_num_steps=2",
                 "selfplay.search.binned_thompson.num_simulations=4",
                 "selfplay.search.binned_thompson.max_depth=4",
-                "selfplay.search.binned_thompson.search_kernel=xla",
+                "selfplay.search.binned_thompson.kind=graph",
                 "training.batch_size=16",
                 "training.symmetry_epochs=2",
                 "eval.interval=0",

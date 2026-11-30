@@ -15,7 +15,8 @@ import orbax.checkpoint as ocp
 from scacchi.network import build_model
 from scacchi.envs import make_env
 from scacchi.play_search import make_evaluator, make_search
-from scacchi.types import BinnedThompsonSearchConfig, RootPolicySupport, SearchConfig, SearchKind, load_config
+from scacchi.types import (BinnedGraphSearchConfig, BinnedSingleTreeSearchConfig, BinnedThompsonSearchConfig, BinnedTreeSearchConfig,
+                           RootPolicySupport, SearchConfig, SearchKind, load_config)
 
 SIZE = 3
 CELLS = tuple(range(9))
@@ -77,7 +78,8 @@ def main():
     parser.add_argument('--kernel', choices=('xla', 'cuda'), default='xla')
     parser.add_argument('--simulations', type=int, default=16)
     parser.add_argument('--graph-search', action='store_true', help='check shared-node search against minimax')
-    parser.add_argument('--widths', type=int, nargs='+', default=[0, 4, 8], help='0 selects serial search')
+    parser.add_argument('--widths', type=int, nargs='+', default=[0, 4, 8],
+                        help='0 selects the tree search (width 1 with --graph-search); a width selects the single-tree search')
     args = parser.parse_args()
     if args.simulations < 0 or any(width < 0 for width in args.widths):
         parser.error("widths and simulations must be nonnegative")
@@ -109,12 +111,16 @@ def main():
 
     cases = [(replay(np.array(moves, dtype=np.int32)), good) for moves, good in positions()]
     for width in args.widths:
+        if args.graph_search:
+            chosen = dict(kind="graph", graph=BinnedGraphSearchConfig(width=width or 1))
+        elif width:
+            chosen = dict(kind="single_tree", single_tree=BinnedSingleTreeSearchConfig(width=width, backup_kernel=args.kernel))
+        else:
+            chosen = dict(kind="tree", tree=BinnedTreeSearchConfig(backup_kernel=args.kernel))
         cfg = SearchConfig(
             kind=SearchKind.binned_thompson,
             binned_thompson=BinnedThompsonSearchConfig(
-                num_simulations=args.simulations, single_tree_width=width or None,
-                graph_search=args.graph_search,
-                search_kernel=args.kernel, root_policy_support=RootPolicySupport.search_evidence,
+                num_simulations=args.simulations, root_policy_support=RootPolicySupport.search_evidence, **chosen,
             ),
         )
 

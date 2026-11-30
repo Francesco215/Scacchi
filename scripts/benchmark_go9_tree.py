@@ -130,7 +130,7 @@ def main():
     pred = jax.eval_shape(make_evaluator(model), state.observation)
     assert pred.alpha_v.shape == (1, 9) and pred.alpha_q.shape == (1, 82, 9)
     assert pred.alpha_v.dtype == jnp.float32 and pred.alpha_q.dtype == jnp.float32
-    sconfig = BinnedThompsonSearchConfig(num_simulations=args.budget, max_depth=args.depth, search_kernel='xla')
+    sconfig = BinnedThompsonSearchConfig(num_simulations=args.budget, max_depth=args.depth)
     source_sha = hashlib.sha256((ROOT / 'scacchi/single_tree_search.py').read_bytes()).hexdigest()[:16]
     sources = [ROOT / 'scacchi' / name for name in (
         'single_tree_search.py', 'dirichlet_q_search.py', 'binned.py', 'binned_search.py', 'network.py', 'envs.py')]

@@ -23,7 +23,7 @@ from scacchi.checkpoint import config_from_checkpoint, from_pretrained
 from scacchi.envs import make_env
 from scacchi.play import play_training
 from scacchi.play_search import make_search_player
-from scacchi.types import SearchKind
+from scacchi.types import BinnedSearchKind, SearchKind
 
 
 def _column_name(index: int) -> str:
@@ -81,10 +81,16 @@ def moves_from_checkpoint(
         if search.kind != SearchKind.binned_thompson:
             raise ValueError("graph search and single-tree width require a binned Thompson checkpoint")
         binned_config = search.binned_thompson
-        if graph_search:
-            binned_config = replace(binned_config, graph_search=True, search_kernel="xla")
-        if single_tree_width is not None:
-            binned_config = replace(binned_config, single_tree_width=single_tree_width)
+        # --graph-search selects the graph search, and a width is then its wave width. A width alone
+        # widens the graph search if the checkpoint's run used it, and selects the single-tree search otherwise.
+        if graph_search or binned_config.kind == BinnedSearchKind.graph:
+            graph = binned_config.graph if single_tree_width is None else replace(binned_config.graph, width=single_tree_width)
+            binned_config = replace(binned_config, kind=BinnedSearchKind.graph, graph=graph)
+        else:
+            binned_config = replace(
+                binned_config, kind=BinnedSearchKind.single_tree,
+                single_tree=replace(binned_config.single_tree, width=single_tree_width),
+            )
         search = replace(search, binned_thompson=binned_config)
     env = make_env(config.env.id, config.env.board_size)
     model = from_pretrained(str(checkpoint_path), env, rngs=nnx.Rngs(seed))

@@ -180,13 +180,16 @@ GPU timings and the minimax comparison.
 
 ### JAX graph search for binned checkpoints
 
-Binned training and inference use graph search by default with `search_kernel=auto`
-or `xla`. Each board in the batch gets its own graph. Explicit `cuda` and `fused`
-search kernels select their native tree implementations. To select tree search
-in a binned training recipe, set `selfplay.search.binned_thompson.graph_search=false`.
-The binned eval recipe inherits this setting. Set `eval.player_search.binned_thompson.single_tree_width`
-to route several leaves of one position in the same wave. Graph search uses
-`search_kernel=xla` or `auto`. For a Hex checkpoint, pass `--graph-search` to
+One field names the search that binned training and inference run:
+`selfplay.search.binned_thompson.kind`, one of `graph`, `single_tree`, `tree`,
+`fused` or `fast`. The default is `graph`, in which each board in the batch gets
+its own graph. Only the block with the same name is read, for example
+`graph.width` or `tree.backup_kernel`. A search that the game or the machine
+cannot run is an error; nothing falls back to another search. To select tree
+search in a binned training recipe, set `selfplay.search.binned_thompson.kind=tree`
+(and `tree.backup_kernel=cuda` for the CUDA backup). The binned eval recipe
+runs the same kind. Set `graph.width` to route several leaves of one position
+in the same wave. For a Hex checkpoint, pass `--graph-search` to
 `scripts/checkpoint_moves.py`, optionally together with `--single-tree-width`.
 
 ```mermaid

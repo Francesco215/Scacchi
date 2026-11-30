@@ -17,12 +17,12 @@ selfplay:
   search:
     binned_thompson:
       network_kernel: int8
-      search_kernel: fused
-      fast_search: true
-      subtree_reuse: true
-      position_cache: true
-      early_stop_prob: 0.96
-      min_stop_nodes: 10
+      kind: fast
+      fast:
+        subtree_reuse: true
+        position_cache: true
+        early_stop_prob: 0.96
+        min_stop_nodes: 10
 
 training:
   batch_size: 1024

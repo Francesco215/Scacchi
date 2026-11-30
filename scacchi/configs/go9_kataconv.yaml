@@ -38,8 +38,10 @@ selfplay:
       max_depth: 32
       root_policy_support: search_evidence
       policy_target_temperature: 1.0
-      search_kernel: cuda
       network_kernel: xla
+      kind: tree
+      tree:
+        backup_kernel: cuda
 
 training:
   batch_size: 1024

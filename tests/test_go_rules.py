@@ -339,34 +339,24 @@ def test_random_games(size, plies, pass_rate):
 
 
 def test_env_kernel_option_is_checked():
-    from scacchi.types import BinnedThompsonSearchConfig
+    """The native step is an option of the tree search, the only search that calls it."""
+    from scacchi.types import BinnedThompsonSearchConfig, BinnedTreeSearchConfig
 
-    assert BinnedThompsonSearchConfig().env_kernel == "xla"
-    assert BinnedThompsonSearchConfig(env_kernel="cuda").env_kernel == "cuda"
+    assert BinnedThompsonSearchConfig().tree.env_kernel == "xla"
+    assert BinnedTreeSearchConfig(env_kernel="cuda").env_kernel == "cuda"
     with pytest.raises(ValueError, match="env_kernel must be xla or cuda"):
-        BinnedThompsonSearchConfig(env_kernel="native")
+        BinnedTreeSearchConfig(env_kernel="native")
+    assert not hasattr(BinnedThompsonSearchConfig().graph, "env_kernel")
 
 
 def test_env_kernel_cuda_is_refused_outside_go():
     from scacchi.binned_search import make_binned_search
     from scacchi.envs import make_env
-    from scacchi.types import BinnedThompsonSearchConfig, QSupervisionConfig
+    from scacchi.types import BinnedThompsonSearchConfig, BinnedTreeSearchConfig, QSupervisionConfig
 
+    config = BinnedThompsonSearchConfig(kind="tree", tree=BinnedTreeSearchConfig(env_kernel="cuda"))
     with pytest.raises(ValueError, match="env_kernel=cuda needs pgx Go"):
-        make_binned_search(make_env("hex", 5), lambda obs: None, BinnedThompsonSearchConfig(env_kernel="cuda"), QSupervisionConfig())
-
-
-def test_env_kernel_cuda_is_refused_where_the_search_has_no_native_step():
-    """The graph search and the single-tree search step with pgx, so the option must not pass silently there."""
-    from scacchi.binned_search import make_binned_search
-    from scacchi.envs import make_env
-    from scacchi.types import BinnedThompsonSearchConfig, QSupervisionConfig
-
-    env = make_env("go_9x9", None)
-    for options in ({}, {"search_kernel": "xla"}, {"search_kernel": "cuda", "single_tree_width": 4}):
-        config = BinnedThompsonSearchConfig(env_kernel="cuda", **options)
-        with pytest.raises(ValueError, match="env_kernel=cuda needs the tree search"):
-            make_binned_search(env, lambda obs: None, config, QSupervisionConfig())
+        make_binned_search(make_env("hex", 5), lambda obs: None, config, QSupervisionConfig())
 
 
 @requires_gpu
@@ -377,7 +367,7 @@ def test_binned_search_returns_the_same_targets_with_the_native_step(monkeypatch
     from scacchi.envs import make_env
     from scacchi.native_binned import go_rules
     from scacchi.play_search import EvaluatorOutput
-    from scacchi.types import BinConfig, BinnedThompsonSearchConfig, QSupervisionConfig, RootPolicySupport
+    from scacchi.types import BinConfig, BinnedThompsonSearchConfig, BinnedTreeSearchConfig, QSupervisionConfig, RootPolicySupport
 
     env = make_env("go_9x9", None)
     lanes, actions = 256, int(env.num_actions)
@@ -418,7 +408,8 @@ def test_binned_search_returns_the_same_targets_with_the_native_step(monkeypatch
     monkeypatch.setattr(go_rules, "make_native_step", recording)
     results = {}
     for kernel in ("xla", "cuda"):
-        config = BinnedThompsonSearchConfig(num_simulations=12, max_depth=12, search_kernel="cuda", env_kernel=kernel,
+        config = BinnedThompsonSearchConfig(num_simulations=12, max_depth=12, kind="tree",
+                                            tree=BinnedTreeSearchConfig(backup_kernel="cuda", env_kernel=kernel),
                                             root_policy_support=RootPolicySupport.search_evidence)
         results[kernel] = jax.jit(make_binned_search(env, evaluator, config, QSupervisionConfig()))(state, k_search)
         assert bool(stepped) == (kernel == "cuda")   # the native step was traced into the second search only

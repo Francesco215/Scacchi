@@ -382,25 +382,110 @@ class DirichletThompsonSearchConfig:
             )
 
 
+class BinnedSearchKind(StrEnum):
+    """The searches on binned beliefs. Exactly one runs; nothing falls back from one to another."""
+
+    # JAX search that shares equal positions at the same ply within each board. Any game.
+    graph = "graph"
+    # JAX search of one board, with a wave of new leaves per network call. Any game.
+    single_tree = "single_tree"
+    # JAX search with one tree per board (scacchi.dirichlet_mctx). Any game.
+    tree = "tree"
+    # The same trees as ``tree``, with the whole search step (descent, Hex move, expansion, backup)
+    # as one CUDA kernel per simulation (scacchi.native_binned.search). Hex only.
+    fused = "fused"
+    # The Hex megakernel search with a position cache, early stopping and, in self-play, the
+    # subtree kept between moves (scacchi.native_binned.search.fused_fast_search). Hex only.
+    fast = "fast"
+
+
+def _require_backup_kernel(name: str, value: str) -> None:
+    if value not in {"xla", "cuda"}:
+        raise ValueError(f"{name} must be xla or cuda")
+
+
+@dataclass
+class BinnedGraphSearchConfig:
+    # Leaf candidates per board in one wave of network calls.
+    width: int = 1
+    # False gives every linked edge its own node: the matched tree control of the graph search.
+    merge_transpositions: bool = True
+
+    def __post_init__(self) -> None:
+        _require_ge("search.binned_thompson.graph.width", self.width, 1)
+
+
+@dataclass
+class BinnedSingleTreeSearchConfig:
+    # New leaves per network call. The search takes one board per device.
+    width: int = 1
+    # Which code runs the weighted-sum backup: "xla" (JAX) or "cuda" (scacchi.native_binned, the
+    # same result; needs a CUDA GPU and at most 128 moves).
+    backup_kernel: str = "xla"
+
+    def __post_init__(self) -> None:
+        _require_ge("search.binned_thompson.single_tree.width", self.width, 1)
+        _require_backup_kernel("search.binned_thompson.single_tree.backup_kernel", self.backup_kernel)
+
+
+@dataclass
+class BinnedTreeSearchConfig:
+    # Which code runs the weighted-sum backup: "xla" (JAX) or "cuda" (scacchi.native_binned, the
+    # same result; needs a CUDA GPU, at most 128 moves and at most 129 atoms).
+    backup_kernel: str = "xla"
+    # Which code steps the environment when a leaf is expanded. "xla": the environment's own pgx step.
+    # "cuda": scacchi.native_binned.go_rules, one kernel that returns the same state bit for bit, so
+    # the trees are the same; pgx Go on boards up to 9x9 only.
+    env_kernel: str = "xla"
+
+    def __post_init__(self) -> None:
+        _require_backup_kernel("search.binned_thompson.tree.backup_kernel", self.backup_kernel)
+        if self.env_kernel not in {"xla", "cuda"}:
+            raise ValueError("search.binned_thompson.tree.env_kernel must be xla or cuda")
+
+
+@dataclass
+class BinnedFusedSearchConfig:
+    # Lane cohorts. 2 runs one half's network next to the other half's tree step (faster on large
+    # batches). Trees then match the tree search only if cuDNN gives each position the same bits
+    # at half the batch size, which depends on the convolution algorithm it picks.
+    cohorts: int = 1
+
+    def __post_init__(self) -> None:
+        _require_ge("search.binned_thompson.fused.cohorts", self.cohorts, 1)
+
+
+@dataclass
+class BinnedFastSearchConfig:
+    # Keep the searched subtree of the move that was played. Self-play only: a search that is called
+    # one position at a time (evaluation) keeps nothing between moves and refuses this.
+    subtree_reuse: bool = False
+    position_cache: bool = True
+    early_stop_prob: float = 0.96
+    early_stop_evpi: float = 0.0
+    min_stop_nodes: int = 10
+    # Playout cap randomisation, self-play only: each move searches the full budget with this
+    # probability and ``fast_simulations`` otherwise. 1.0 turns it off.
+    playout_cap_prob: float = 1.0
+    fast_simulations: int = 8
+
+    def __post_init__(self) -> None:
+        _require_ge("search.binned_thompson.fast.min_stop_nodes", self.min_stop_nodes, 1)
+        _require_ge("search.binned_thompson.fast.fast_simulations", self.fast_simulations, 0)
+        if not (0.0 <= float(self.early_stop_prob) <= 1.0):
+            raise ValueError("search.binned_thompson.fast.early_stop_prob must be in [0, 1]")
+        if not (0.0 <= float(self.early_stop_evpi) <= 1.0):
+            raise ValueError("search.binned_thompson.fast.early_stop_evpi must be in [0, 1]")
+        if not (0.0 < float(self.playout_cap_prob) <= 1.0):
+            raise ValueError("search.binned_thompson.fast.playout_cap_prob must be in (0, 1]")
+
+
 @dataclass
 class BinnedThompsonSearchConfig:
     num_simulations: int = 32
     max_depth: int | None = None
     root_policy_support: RootPolicySupport = RootPolicySupport.all_legal
     policy_target_temperature: float = 1.0
-    # Which code runs the search. "fused": the whole search step (descent, Hex
-    # move, expansion, backup) as one CUDA kernel per simulation
-    # (scacchi.native_binned.search; Hex only). "cuda": the JAX search with the
-    # backup as one CUDA kernel (scacchi.native_binned; same trees as "fused").
-    # "xla": all JAX. "auto" defaults to JAX graph search. When graph search
-    # is disabled it picks the available tree backend. The kernels need a CUDA
-    # GPU, at most 128 moves and at most 129 atoms.
-    search_kernel: str = "auto"
-    # Lane cohorts of the fused search. 2 runs one half's network next to the
-    # other half's tree step (faster on large batches). Trees then match
-    # search_kernel=cuda only if cuDNN gives each position the same bits at half
-    # the batch size, which depends on the convolution algorithm it picks.
-    fused_cohorts: int = 1
     # "xla" evaluates the network with the flax module; "cuda" with the kernels in
     # scacchi.native_binned.network (AZBinnedNet, 128 channels, 6 blocks): same
     # precision, f32 sums in another order, so outputs match to bf16 rounding.
@@ -409,49 +494,22 @@ class BinnedThompsonSearchConfig:
     # training stays bf16). int8 is both closer to the bf16 network and faster;
     # see scacchi/native_binned/network.py.
     network_kernel: str = "xla"
-    # Which code steps the environment when the tree search expands a leaf. "xla": the environment's own
-    # pgx step. "cuda": scacchi.native_binned.go_rules, one kernel that returns the same state bit for bit,
-    # so the trees are the same. Only the tree search on pgx Go up to 9x9 has that kernel (search_kernel
-    # cuda, or auto/xla with graph_search=false). The graph search, the single-tree search and the fused
-    # Hex searches do not, and "cuda" is an error there, not a silent fallback to pgx.
-    env_kernel: str = "xla"
-    fast_search: bool = False
-    subtree_reuse: bool = True
-    position_cache: bool = True
-    early_stop_prob: float = 0.96
-    early_stop_evpi: float = 0.0
-    min_stop_nodes: int = 10
-    playout_cap_prob: float = 1.0
-    fast_simulations: int = 8
-    # Opt in to a single board per device, with up to this many new leaves
-    # per network call. None selects the ordinary batched-board search.
-    single_tree_width: int | None = None
-    # Share equivalent positions at the same ply in each board's JAX search.
-    graph_search: bool | None = None
-    merge_transpositions: bool = True
-
-    @property
-    def uses_graph_search(self) -> bool:
-        if self.graph_search is not None:
-            return self.graph_search
-        return self.search_kernel in {"auto", "xla"}
+    # Which search runs. The block with the same name holds its options; the other blocks are not read.
+    # What a search needs from the game and the machine is checked when it is built
+    # (scacchi.binned_search.check_binned_search), and an unmet need is an error.
+    kind: BinnedSearchKind = BinnedSearchKind.graph
+    graph: BinnedGraphSearchConfig = field(default_factory=BinnedGraphSearchConfig)
+    single_tree: BinnedSingleTreeSearchConfig = field(default_factory=BinnedSingleTreeSearchConfig)
+    tree: BinnedTreeSearchConfig = field(default_factory=BinnedTreeSearchConfig)
+    fused: BinnedFusedSearchConfig = field(default_factory=BinnedFusedSearchConfig)
+    fast: BinnedFastSearchConfig = field(default_factory=BinnedFastSearchConfig)
 
     def __post_init__(self) -> None:
         _require_ge("search.binned_thompson.num_simulations", self.num_simulations, 0)
-        _require_ge("search.binned_thompson.single_tree_width", self.single_tree_width, 1)
-        _require_ge("search.binned_thompson.fused_cohorts", self.fused_cohorts, 1)
-        _require_ge("search.binned_thompson.min_stop_nodes", self.min_stop_nodes, 1)
-        _require_ge("search.binned_thompson.fast_simulations", self.fast_simulations, 0)
         if self.max_depth is None:
             self.max_depth = self.num_simulations
         _require_ge("search.binned_thompson.max_depth", self.max_depth, int(self.num_simulations > 0))
         _require_gt("search.binned_thompson.policy_target_temperature", self.policy_target_temperature, 0.0)
-        if not (0.0 <= float(self.early_stop_prob) <= 1.0):
-            raise ValueError("search.binned_thompson.early_stop_prob must be in [0, 1]")
-        if not (0.0 <= float(self.early_stop_evpi) <= 1.0):
-            raise ValueError("search.binned_thompson.early_stop_evpi must be in [0, 1]")
-        if not (0.0 < float(self.playout_cap_prob) <= 1.0):
-            raise ValueError("search.binned_thompson.playout_cap_prob must be in (0, 1]")
         if self.network_kernel not in {
             "xla",
             "cuda",
@@ -470,12 +528,6 @@ class BinnedThompsonSearchConfig:
                 "search.binned_thompson.network_kernel must be xla, cuda, fp8, int8, int8_14, int8_fused, "
                 "mxfp8, nvfp4, nvfp4_rtn, nvfp4_ffn, nvfp4_l3 or nvfp4_ffn_l3"
             )
-        if self.search_kernel not in {"auto", "fused", "cuda", "xla"}:
-            raise ValueError("search.binned_thompson.search_kernel must be auto, fused, cuda or xla")
-        if self.graph_search and self.search_kernel not in {"auto", "xla"}:
-            raise ValueError("binned graph_search requires search_kernel=xla or auto")
-        if self.env_kernel not in {"xla", "cuda"}:
-            raise ValueError("search.binned_thompson.env_kernel must be xla or cuda")
 
 
 @dataclass

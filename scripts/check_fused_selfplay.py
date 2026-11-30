@@ -1,4 +1,4 @@
-"""End-to-end check of search_kernel=fused against search_kernel=cuda.
+"""End-to-end check of the fused search against the tree search with the CUDA backup.
 
 Runs the trainer's own functions (``make_selfplay``, the training iteration,
 ``make_mcts_evaluate``) under both settings with the same keys and model, then
@@ -67,7 +67,8 @@ def main() -> None:
     parser.add_argument("--eval-batch", type=int, default=512)
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--kernels", nargs="+", default=["cuda", "fused"],
-                        help="variants: a search_kernel name, optionally label=kernel;key=value;...")
+                        help="variants: cuda or xla (the tree search with that backup), fused or graph; "
+                             "optionally label=variant;key=value;... with keys under selfplay.search.binned_thompson")
     parser.add_argument("--what", nargs="+", default=["selfplay", "iteration", "eval"])
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--override", action="append", default=[])
@@ -89,8 +90,12 @@ def main() -> None:
         if "=" in kernel:
             label, kernel = kernel.split("=", 1)
             extra = [f"selfplay.search.binned_thompson.{item}" for item in extra]
+        search = {
+            "cuda": ["kind=tree", "tree.backup_kernel=cuda"], "xla": ["kind=tree", "tree.backup_kernel=xla"],
+            "fused": ["kind=fused"], "graph": ["kind=graph"],
+        }[kernel]
         config = load_config(args.config_name, args.batch, [
-            f"selfplay.search.binned_thompson.search_kernel={kernel}", f"eval.batch_size={args.eval_batch}", *extra, *args.override])
+            *(f"selfplay.search.binned_thompson.{item}" for item in search), f"eval.batch_size={args.eval_batch}", *extra, *args.override])
         kernel = label
         env = make_env(config.env.id, config.env.board_size)
         if args.checkpoint:

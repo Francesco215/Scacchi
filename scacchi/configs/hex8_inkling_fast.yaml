@@ -1,5 +1,5 @@
 # Hex 8 with unlooped Inkling-2 Mini (aznet_inkling) + custom Tensor Core INT8 CUDA kernel,
-# fast_search (subtree reuse, 512K bf16 wave-tagged PositionCache, EVPI stopping, Q=9 backup),
+# the fast search (subtree reuse, 512K bf16 wave-tagged PositionCache, EVPI stopping, Q=9 backup),
 # batched Muon + weight decay, and rot180 symmetry.
 # Usage: python -m scacchi.train --config-name hex8_inkling_fast
 
@@ -31,13 +31,13 @@ selfplay:
   search:
     binned_thompson:
       network_kernel: int8
-      search_kernel: fused
-      fast_search: true
-      subtree_reuse: true
-      position_cache: true
-      early_stop_prob: 0.96
-      early_stop_evpi: 0.005
-      min_stop_nodes: 10
+      kind: fast
+      fast:
+        subtree_reuse: true
+        position_cache: true
+        early_stop_prob: 0.96
+        early_stop_evpi: 0.005
+        min_stop_nodes: 10
 
 training:
   batch_size: 1024

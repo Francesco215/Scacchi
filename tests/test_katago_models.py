@@ -224,7 +224,7 @@ def test_kata_models_train_step_odd_and_even_boards():
         env = make_env("hex", board_size)
         search_cfg = SearchConfig(
             kind=SearchKind.binned_thompson,
-            binned_thompson=BinnedThompsonSearchConfig(num_simulations=4, search_kernel="xla"),
+            binned_thompson=BinnedThompsonSearchConfig(num_simulations=4, kind="graph"),
         )
         cfg = Config(
             env=EnvConfig(id="hex", board_size=board_size, num_outcomes=2),

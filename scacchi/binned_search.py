@@ -90,34 +90,51 @@ def _kernels_available() -> bool:
     return True
 
 
-def resolve_search_kernel(kernel: str, env, atoms: int) -> str:
-    """``search_kernel`` with "auto" replaced by what runs: fused, cuda or xla."""
+MAX_KERNEL_ACTIONS = 128
+MAX_KERNEL_ATOMS = 129
+
+
+def check_binned_search(env, config, *, stateful: bool = False) -> None:
+    """Raise unless the search that ``config.kind`` names can run on this game and this machine.
+
+    This is the one place that states what each search needs. Nothing falls back to another search:
+    a need that is not met is an error that names it. ``stateful`` is true for self-play, which keeps
+    a search's state from one move to the next; evaluation calls a search one position at a time.
+    """
+    from .types import BinnedSearchKind
+
+    kind = BinnedSearchKind(config.kind)
+    name = f"search.binned_thompson.kind={kind}"
     hex_env = getattr(env, "id", None) == "hex"
-    if kernel == "fused" and not hex_env:
-        raise ValueError("search.binned_thompson.search_kernel=fused supports Hex only")
-    if kernel != "auto":
-        return kernel
-    if env.num_actions > 128 or not 2 <= atoms <= 129 or not _kernels_available():
-        return "xla"
-    return "fused" if hex_env else "cuda"
+    backup_kernel = {BinnedSearchKind.tree: config.tree.backup_kernel, BinnedSearchKind.single_tree: config.single_tree.backup_kernel}.get(kind)
+    needs_kernels = kind in {BinnedSearchKind.fused, BinnedSearchKind.fast} or backup_kernel == "cuda"
+
+    if kind in {BinnedSearchKind.fused, BinnedSearchKind.fast} and not hex_env:
+        raise ValueError(f"{name} supports Hex only")
+    if needs_kernels and env.num_actions > MAX_KERNEL_ACTIONS:
+        what = name if backup_kernel is None else f"{name} with backup_kernel=cuda"
+        raise ValueError(f"{what} needs at most {MAX_KERNEL_ACTIONS} moves; this game has {env.num_actions}")
+    if kind == BinnedSearchKind.tree and config.tree.env_kernel == "cuda":
+        from .native_binned import go_rules
+
+        if not go_rules.supports(env):
+            raise ValueError("search.binned_thompson.tree.env_kernel=cuda needs pgx Go on a board of at most 9x9")
+        needs_kernels = True
+    if kind == BinnedSearchKind.fast and not stateful:
+        if config.fast.subtree_reuse:
+            raise ValueError(
+                "search.binned_thompson.fast.subtree_reuse=true needs self-play: a search called one position "
+                "at a time keeps no tree between moves. Set it to false for evaluation"
+            )
+        if config.fast.playout_cap_prob < 1.0:
+            raise ValueError("search.binned_thompson.fast.playout_cap_prob < 1 is a self-play option; set it to 1.0 for evaluation")
+    if needs_kernels and not _kernels_available():
+        raise ValueError(f"{name} needs a CUDA GPU and nvcc to build its kernels")
 
 
-def require_native_env_step(env, config) -> None:
-    """Fail where ``env_kernel=cuda`` would otherwise be ignored: only the tree search on pgx Go runs that kernel."""
-    if config.env_kernel != "cuda":
-        return
-    from .native_binned import go_rules
-
-    if not go_rules.supports(env):
-        raise ValueError("search.binned_thompson.env_kernel=cuda needs pgx Go on a board of at most 9x9")
-    if config.uses_graph_search or config.single_tree_width is not None:
-        raise ValueError(
-            "search.binned_thompson.env_kernel=cuda needs the tree search: the graph search and the single-tree "
-            "search step the environment with pgx. Set graph_search=false or search_kernel=cuda, and leave "
-            "single_tree_width unset"
-        )
-    if not _kernels_available():
-        raise ValueError("search.binned_thompson.env_kernel=cuda needs a CUDA GPU and nvcc to build the Go step kernel")
+def _require_kernel_atoms(config, atoms: int) -> None:
+    if not 2 <= atoms <= MAX_KERNEL_ATOMS:
+        raise ValueError(f"search.binned_thompson.kind={config.kind} with a CUDA backup needs 2 to {MAX_KERNEL_ATOMS} atoms; got {atoms}")
 
 
 def _targets_from_tree(tree, legal, tie_key, config, q_supervision_config):
@@ -143,11 +160,14 @@ def _targets_from_tree(tree, legal, tie_key, config, q_supervision_config):
 
 
 def make_binned_search(env, evaluator, config, q_supervision_config):
+    """The search ``config.kind`` names, called one batch of positions at a time."""
     from .play_search import targets_from_summary
-    from .types import RootPolicySupport
+    from .types import BinnedSearchKind, RootPolicySupport
 
-    require_native_env_step(env, config)
-    if config.uses_graph_search:
+    check_binned_search(env, config)
+    kind = BinnedSearchKind(config.kind)
+
+    if kind == BinnedSearchKind.graph:
         from .binned_graph import graph_search
 
         def search_graph(state, key):
@@ -155,15 +175,15 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
             graph = graph_search(
                 env, evaluator, state, search_key,
                 num_simulations=config.num_simulations,
-                width=config.single_tree_width or 1,
-                merge_transpositions=config.merge_transpositions,
+                width=config.graph.width,
+                merge_transpositions=config.graph.merge_transpositions,
                 max_depth=config.max_depth,
             )
             return _targets_from_tree(graph, state.legal_action_mask, tie_key, config, q_supervision_config)
 
         return search_graph
 
-    if config.single_tree_width is not None:
+    if kind == BinnedSearchKind.single_tree:
         from .single_tree_search import single_tree_search
 
         def search_single_tree(state, key):
@@ -171,53 +191,36 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
             tree = single_tree_search(
                 env, evaluator, state, search_key,
                 num_simulations=config.num_simulations,
-                width=config.single_tree_width,
+                width=config.single_tree.width,
                 max_depth=config.max_depth,
-                kernel="cuda" if config.search_kernel == "fused" else config.search_kernel,
+                kernel=config.single_tree.backup_kernel,
             )
             return _targets_from_tree(tree, state.legal_action_mask, tie_key, config, q_supervision_config)
 
         return search_single_tree
 
-    env_step = None
-    if config.env_kernel == "cuda":
-        from .native_binned import go_rules
+    if kind == BinnedSearchKind.fast:
+        from .native_binned.inkling import PackedInkling
+        from .native_binned.kata_tf import PackedKataTf, PackedKataTfSm120, SM120_MODES
+        from .native_binned.network import empty_position_cache
+        from .native_binned.search import fused_fast_search
 
-        env_step = go_rules.make_native_step(env)
-    expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2, env_step=env_step)
-    if config.search_kernel == "fused":
-        resolve_search_kernel("fused", env, 9)  # fail at construction, not at the first trace
-
-    from .native_binned.inkling import PackedInkling
-    from .native_binned.kata_tf import PackedKataTf, PackedKataTfSm120, SM120_MODES
-
-    use_fast = (
-        bool(getattr(config, "fast_search", False))
-        and getattr(env, "id", None) == "hex"
-        and (
-            getattr(evaluator, "kernel", None) == "int8"
-            or (
-                isinstance(getattr(evaluator, "packed", None), (PackedInkling, PackedKataTf, PackedKataTfSm120))
-                and (
-                    getattr(evaluator, "kernel", None) in ("int8", "cuda")
-                    or getattr(evaluator, "kernel", None) in SM120_MODES
-                )
-            )
+        kernel = getattr(evaluator, "kernel", None)
+        packed = getattr(evaluator, "packed", None)
+        packed_network = packed is not None and hasattr(evaluator, "support") and (
+            kernel == "int8"
+            or (isinstance(packed, (PackedInkling, PackedKataTf, PackedKataTfSm120)) and (kernel == "cuda" or kernel in SM120_MODES))
         )
-        and hasattr(evaluator, "packed")
-        and hasattr(evaluator, "support")
-        and env.num_actions <= 128
-        and _kernels_available()
-    )
+        if not packed_network:
+            raise ValueError(
+                "search.binned_thompson.kind=fast needs a packed native network: network_kernel=int8 for AZBinnedNet, "
+                "int8 or cuda for AZInklingBinnedNet, int8 or an SM120 mode for the flat AZKataTransformerBinnedNet"
+            )
 
-    def search(state, key):
-        if use_fast:
-            from .native_binned.network import empty_position_cache
-            from .native_binned.search import fused_fast_search
-
+        def search_fast(state, key):
             support_pts = evaluator.support
             atoms = int(support_pts.shape[-1])
-            cache = empty_position_cache(env.num_actions, atoms, enabled=config.position_cache)
+            cache = empty_position_cache(env.num_actions, atoms, enabled=config.fast.position_cache)
             summary, policy, action, _, _ = fused_fast_search(
                 evaluator.packed,
                 state,
@@ -228,10 +231,10 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
                 tree_carry=None,
                 cache=cache,
                 subtree_reuse=False,
-                use_cache=config.position_cache,
-                early_stop_prob=config.early_stop_prob,
-                early_stop_evpi=float(getattr(config, "early_stop_evpi", 0.0)),
-                min_stop_nodes=config.min_stop_nodes,
+                use_cache=config.fast.position_cache,
+                early_stop_prob=config.fast.early_stop_prob,
+                early_stop_evpi=config.fast.early_stop_evpi,
+                min_stop_nodes=config.fast.min_stop_nodes,
                 support_search_evidence=(config.root_policy_support == RootPolicySupport.search_evidence),
                 policy_target_temperature=config.policy_target_temperature,
                 layers_per_block=int(getattr(evaluator, "layers_per_block", 2)),
@@ -240,10 +243,22 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
                 summary, policy, action, state.legal_action_mask, q_supervision_config, unresolved_kind=TARGET_BINNED
             )
 
+        return search_fast
+
+    fused = kind == BinnedSearchKind.fused
+    backup_kernel = "cuda" if fused else config.tree.backup_kernel
+    env_step = None
+    if not fused and config.tree.env_kernel == "cuda":
+        from .native_binned import go_rules
+
+        env_step = go_rules.make_native_step(env)
+    expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2, env_step=env_step)
+
+    def search(state, key):
         prediction = evaluator(state.observation)
-        kernel = resolve_search_kernel(config.search_kernel, env, prediction.support.shape[-1])
-        fused = kernel == "fused"
-        repair = functools.partial(update_posterior, points=prediction.support, kernel="cuda" if fused else kernel)
+        if backup_kernel == "cuda":
+            _require_kernel_atoms(config, int(prediction.support.shape[-1]))
+        repair = functools.partial(update_posterior, points=prediction.support, kernel=backup_kernel)
         reward = state.rewards[jnp.arange(state.rewards.shape[0]), state.current_player]
         root = RootFnOutput(
             prior_logits=prediction.logits,
@@ -260,7 +275,7 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
             tree = fused_search(
                 evaluator, state, root, search_key, points=prediction.support,
                 num_simulations=config.num_simulations, max_depth=config.max_depth,
-                cohorts=config.fused_cohorts,
+                cohorts=config.fused.cohorts,
             )
         else:
             tree = tree_search(

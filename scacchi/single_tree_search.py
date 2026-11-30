@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from . import binned
-from .binned_search import only_repaired, resolve_search_kernel
+from .binned_search import only_repaired
 from .dirichlet_mctx import RootFnOutput
 from .dirichlet_mctx.outcomes import align_categorical_outcome, align_outcome
 from .dirichlet_mctx.tree import Tree, instantiate_tree_from_root
@@ -323,7 +323,7 @@ def _backward(tree, frontier, depth, descendant_count, parents, live, points, ke
 
 
 def single_tree_search(env, evaluator, state, key, *, num_simulations, width, max_depth=None,
-                       kernel="auto", prediction=None) -> Tree:
+                       kernel="xla", prediction=None) -> Tree:
     """Search one board (batch dimension 1) using up to `width` new leaves per evaluation.
 
     The budget counts distinct fresh edges. Search stops early on a proof or exhaustion
@@ -348,11 +348,8 @@ def single_tree_search(env, evaluator, state, key, *, num_simulations, width, ma
         prediction = evaluator(state.observation)
     if prediction.alpha_v is None or prediction.alpha_q is None or prediction.support is None:
         raise ValueError("single_tree_search requires a binned value head, action head and support")
-    if kernel not in ("auto", "cuda", "xla"):
+    if kernel not in ("cuda", "xla"):
         raise ValueError(f"unsupported single-tree backup kernel: {kernel}")
-    if kernel == "auto":
-        resolved = resolve_search_kernel(kernel, env, prediction.support.shape[-1])
-        kernel = "cuda" if resolved == "fused" else resolved
     root_reward = state.rewards[jnp.arange(1), state.current_player]
     root = RootFnOutput(
         prior_logits=prediction.logits, value=prediction.alpha_v, action_values=prediction.alpha_q,

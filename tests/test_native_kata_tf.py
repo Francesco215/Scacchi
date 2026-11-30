@@ -29,6 +29,7 @@ from scacchi.play_search import make_search_player
 from scacchi.types import (
     ActionCommitmentConfig,
     BinConfig,
+    BinnedFastSearchConfig,
     BinnedThompsonSearchConfig,
     SearchConfig,
     SearchKind,
@@ -175,10 +176,8 @@ def test_kata_tf_compact_and_fast_search(side: int):
             binned_thompson=BinnedThompsonSearchConfig(
                 num_simulations=8,
                 network_kernel="int8",
-                search_kernel="fused",
-                fast_search=True,
-                position_cache=True,
-                early_stop_evpi=0.005,
+                kind="fast",
+                fast=BinnedFastSearchConfig(position_cache=True, early_stop_evpi=0.005),
             ),
         ),
         ActionCommitmentConfig(),

@@ -7,7 +7,7 @@ import pytest
 
 from scacchi import binned
 from scacchi.binned_search import only_repaired
-from scacchi.types import BinnedThompsonSearchConfig
+from scacchi.types import BinnedFastSearchConfig, BinnedThompsonSearchConfig, BinnedTreeSearchConfig
 
 
 def _kernel_available():
@@ -78,24 +78,44 @@ def test_kernel_inside_a_while_loop():
     np.testing.assert_allclose(jax.jit(lambda: run(fused_backup))(), jax.jit(lambda: run(_jax_backup))(), atol=6e-6)
 
 
-def test_search_kernel_values():
-    assert BinnedThompsonSearchConfig().search_kernel == "auto"
-    assert BinnedThompsonSearchConfig(search_kernel="cuda").search_kernel == "cuda"
-    with pytest.raises(ValueError, match="search_kernel"):
-        BinnedThompsonSearchConfig(search_kernel="triton")
+def test_search_kind_values():
+    assert BinnedThompsonSearchConfig().kind == "graph"
+    assert BinnedThompsonSearchConfig(kind="tree", tree=BinnedTreeSearchConfig(backup_kernel="cuda")).tree.backup_kernel == "cuda"
+    with pytest.raises(ValueError, match="backup_kernel"):
+        BinnedTreeSearchConfig(backup_kernel="triton")
+    with pytest.raises(ValueError, match="backup_kernel"):
+        BinnedTreeSearchConfig(backup_kernel="auto")
 
 
-def test_auto_search_kernel(monkeypatch):
+def test_a_search_that_cannot_run_is_an_error_not_another_search(monkeypatch):
+    """Each search states what it needs from the game and the machine; nothing falls back."""
     import scacchi.binned_search as binned_search
     from scacchi.envs import make_env
 
-    hex7, c4 = make_env("hex", 7), make_env("connect_four", None)
+    hex7, hex13, c4 = make_env("hex", 7), make_env("hex", 13), make_env("connect_four", None)
+    cuda_tree = BinnedThompsonSearchConfig(kind="tree", tree=BinnedTreeSearchConfig(backup_kernel="cuda"))
+    fused, fast = BinnedThompsonSearchConfig(kind="fused"), BinnedThompsonSearchConfig(kind="fast")
+
     monkeypatch.setattr(binned_search, "_kernels_available", lambda: True)
-    assert binned_search.resolve_search_kernel("auto", hex7, 9) == "fused"
-    assert binned_search.resolve_search_kernel("auto", c4, 9) == "cuda"
-    assert binned_search.resolve_search_kernel("auto", make_env("hex", 13), 9) == "xla"  # 169 moves
-    assert binned_search.resolve_search_kernel("xla", hex7, 9) == "xla"
-    with pytest.raises(ValueError, match="Hex only"):
-        binned_search.resolve_search_kernel("fused", c4, 9)
+    for config in (BinnedThompsonSearchConfig(), BinnedThompsonSearchConfig(kind="tree"), cuda_tree, fused, fast):
+        binned_search.check_binned_search(hex7, config)
+    binned_search.check_binned_search(c4, cuda_tree)
+    binned_search.check_binned_search(hex13, BinnedThompsonSearchConfig(kind="tree"))
+    for config in (fused, fast):
+        with pytest.raises(ValueError, match="Hex only"):
+            binned_search.check_binned_search(c4, config)
+    for config in (cuda_tree, fused, fast):
+        with pytest.raises(ValueError, match="at most 128 moves"):   # Hex 13 has 169
+            binned_search.check_binned_search(hex13, config)
+
+    reuse = BinnedThompsonSearchConfig(kind="fast", fast=BinnedFastSearchConfig(subtree_reuse=True))
+    binned_search.check_binned_search(hex7, reuse, stateful=True)
+    with pytest.raises(ValueError, match="subtree_reuse=true needs self-play"):
+        binned_search.check_binned_search(hex7, reuse)
+
     monkeypatch.setattr(binned_search, "_kernels_available", lambda: False)
-    assert binned_search.resolve_search_kernel("auto", hex7, 9) == "xla"
+    binned_search.check_binned_search(hex7, BinnedThompsonSearchConfig())
+    binned_search.check_binned_search(hex7, BinnedThompsonSearchConfig(kind="tree"))
+    for config in (cuda_tree, fused, fast):
+        with pytest.raises(ValueError, match="needs a CUDA GPU"):
+            binned_search.check_binned_search(hex7, config)

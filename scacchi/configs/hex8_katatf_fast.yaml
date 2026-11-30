@@ -1,5 +1,5 @@
 # Hex 8 with flat KataGo Transformer (aznet_kata_transformer, 4L C=192 FFN=512 H=6 D=32)
-# + SMEM-resident INT8 + FP8-FlashAttention megakernel, fast_search (subtree reuse, 512K PositionCache,
+# + SMEM-resident INT8 + FP8-FlashAttention megakernel, the fast search (subtree reuse, 512K PositionCache,
 # EVPI stopping, Q=9 backup), batched Muon + weight decay, and rot180 symmetry.
 # Usage: python -m scacchi.train --config-name hex8_katatf_fast
 
@@ -30,13 +30,13 @@ selfplay:
   search:
     binned_thompson:
       network_kernel: int8
-      search_kernel: fused
-      fast_search: true
-      subtree_reuse: true
-      position_cache: true
-      early_stop_prob: 0.96
-      early_stop_evpi: 0.005
-      min_stop_nodes: 10
+      kind: fast
+      fast:
+        subtree_reuse: true
+        position_cache: true
+        early_stop_prob: 0.96
+        early_stop_evpi: 0.005
+        min_stop_nodes: 10
 
 training:
   batch_size: 1024

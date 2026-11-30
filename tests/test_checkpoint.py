@@ -51,18 +51,43 @@ def test_legacy_flat_checkpoint_config_loads_for_solved_baselines() -> None:
     assert config.eval.batch_size == 64
 
 
-def test_nested_checkpoint_migrates_backup_kernel_to_search_kernel() -> None:
-    config = checkpoint._load_checkpoint_config(
+def _stored_binned_run(env_id: str, selfplay: dict[str, Any], player: dict[str, Any]) -> Config:
+    return checkpoint._load_checkpoint_config(
         {
-            "env": {"num_outcomes": 2},
+            "env": {"id": env_id, "num_outcomes": 2},
             "model": {"network": "aznet_binned"},
-            "selfplay": {"search": {"kind": "binned_thompson", "binned_thompson": {"backup_kernel": "fused"}}},
-            "eval": {"player_search": {"kind": "binned_thompson", "binned_thompson": {"backup_kernel": "xla"}}},
+            "selfplay": {"search": {"kind": "binned_thompson", "binned_thompson": selfplay}},
+            "eval": {"player_search": {"kind": "binned_thompson", "binned_thompson": player}},
         }
     )
 
-    assert config.selfplay.search.binned_thompson.search_kernel == "fused"
-    assert config.eval.player_search.binned_thompson.search_kernel == "xla"
+
+def test_stored_binned_options_name_the_search_they_used_to_select() -> None:
+    """Before ``binned_thompson.kind`` a combination of options picked the search; a stored run keeps its search."""
+
+    def kinds(env_id: str, selfplay: dict[str, Any], player: dict[str, Any]) -> tuple[str, str]:
+        config = _stored_binned_run(env_id, selfplay, player)
+        return str(config.selfplay.search.binned_thompson.kind), str(config.eval.player_search.binned_thompson.kind)
+
+    # the first name of the option, and a config written before the graph search existed
+    assert kinds("hex", {"backup_kernel": "fused"}, {"backup_kernel": "xla"}) == ("fused", "tree")
+    assert kinds("hex", {"search_kernel": "auto"}, {"search_kernel": "xla"}) == ("fused", "tree")
+    assert kinds("go_9x9", {"search_kernel": "auto"}, {"search_kernel": "cuda"}) == ("tree", "tree")
+    # once graph_search existed, auto and xla meant the graph search unless it was turned off
+    assert kinds("hex", {"search_kernel": "auto", "graph_search": None}, {"search_kernel": "xla", "graph_search": None}) == ("graph", "graph")
+    assert kinds("hex", {"search_kernel": "auto", "graph_search": False}, {"search_kernel": "cuda", "graph_search": None}) == ("fused", "tree")
+    assert kinds("hex", {"search_kernel": "xla", "graph_search": False, "single_tree_width": 4}, {"search_kernel": "xla", "graph_search": False}) == ("single_tree", "tree")
+
+    fast = {"search_kernel": "fused", "graph_search": None, "fast_search": True, "subtree_reuse": True, "early_stop_evpi": 0.005}
+    config = _stored_binned_run("hex", dict(fast), dict(fast))
+    selfplay, player = config.selfplay.search.binned_thompson, config.eval.player_search.binned_thompson
+    assert (selfplay.kind, selfplay.fast.subtree_reuse, selfplay.fast.early_stop_evpi) == ("fast", True, 0.005)
+    assert (player.kind, player.fast.subtree_reuse, player.fast.early_stop_evpi) == ("fast", False, 0.005)
+
+    go = _stored_binned_run("go_9x9", {"search_kernel": "cuda", "env_kernel": "cuda"}, {"search_kernel": "cuda"})
+    assert (go.selfplay.search.binned_thompson.tree.backup_kernel, go.selfplay.search.binned_thompson.tree.env_kernel) == ("cuda", "cuda")
+    wide = _stored_binned_run("hex", {"search_kernel": "auto", "graph_search": None, "single_tree_width": 4}, {"search_kernel": "auto", "graph_search": None})
+    assert (wide.selfplay.search.binned_thompson.graph.width, wide.eval.player_search.binned_thompson.graph.width) == (4, 1)
 
 
 def test_network_fields_drop_the_run_settings_that_do_not_describe_the_network() -> None:
