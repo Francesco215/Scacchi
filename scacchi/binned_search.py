@@ -102,6 +102,24 @@ def resolve_search_kernel(kernel: str, env, atoms: int) -> str:
     return "fused" if hex_env else "cuda"
 
 
+def require_native_env_step(env, config) -> None:
+    """Fail where ``env_kernel=cuda`` would otherwise be ignored: only the tree search on pgx Go runs that kernel."""
+    if config.env_kernel != "cuda":
+        return
+    from .native_binned import go_rules
+
+    if not go_rules.supports(env):
+        raise ValueError("search.binned_thompson.env_kernel=cuda needs pgx Go on a board of at most 9x9")
+    if config.uses_graph_search or config.single_tree_width is not None:
+        raise ValueError(
+            "search.binned_thompson.env_kernel=cuda needs the tree search: the graph search and the single-tree "
+            "search step the environment with pgx. Set graph_search=false or search_kernel=cuda, and leave "
+            "single_tree_width unset"
+        )
+    if not _kernels_available():
+        raise ValueError("search.binned_thompson.env_kernel=cuda needs a CUDA GPU and nvcc to build the Go step kernel")
+
+
 def _targets_from_tree(tree, legal, tie_key, config, q_supervision_config):
     from .play_search import _normalize_policy_on_support, _root_policy_support, targets_from_summary
 
@@ -128,6 +146,7 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
     from .play_search import targets_from_summary
     from .types import RootPolicySupport
 
+    require_native_env_step(env, config)
     if config.uses_graph_search:
         from .binned_graph import graph_search
 
@@ -164,8 +183,6 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
     if config.env_kernel == "cuda":
         from .native_binned import go_rules
 
-        if not go_rules.supports(env):
-            raise ValueError("search.binned_thompson.env_kernel=cuda needs pgx Go on a board of at most 9x9")
         env_step = go_rules.make_native_step(env)
     expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2, env_step=env_step)
     if config.search_kernel == "fused":

@@ -476,10 +476,12 @@ def _play_training_fast_hex(
 
 
 def make_selfplay(env, config, parallel: BatchParallel | None = None):
-    from .binned_search import _kernels_available
+    from .binned_search import _kernels_available, require_native_env_step
     from .types import SearchKind
 
     parallel = DISABLED_BATCH_PARALLEL if parallel is None else parallel
+    if config.selfplay.search.kind == SearchKind.binned_thompson:
+        require_native_env_step(env, config.selfplay.search.binned_thompson)
 
     def training_player(model: nnx.Module):
         return make_search_player(

@@ -409,10 +409,11 @@ class BinnedThompsonSearchConfig:
     # training stays bf16). int8 is both closer to the bf16 network and faster;
     # see scacchi/native_binned/network.py.
     network_kernel: str = "xla"
-    # Which code steps the environment when the JAX search expands a leaf (search_kernel xla or cuda;
-    # the fused Hex searches carry their own rules). "xla": the environment's own pgx step. "cuda":
-    # scacchi.native_binned.go_rules, one kernel that returns the same state bit for bit, so the trees
-    # are the same; pgx Go on boards up to 9x9 only.
+    # Which code steps the environment when the tree search expands a leaf. "xla": the environment's own
+    # pgx step. "cuda": scacchi.native_binned.go_rules, one kernel that returns the same state bit for bit,
+    # so the trees are the same. Only the tree search on pgx Go up to 9x9 has that kernel (search_kernel
+    # cuda, or auto/xla with graph_search=false). The graph search, the single-tree search and the fused
+    # Hex searches do not, and "cuda" is an error there, not a silent fallback to pgx.
     env_kernel: str = "xla"
     fast_search: bool = False
     subtree_reuse: bool = True

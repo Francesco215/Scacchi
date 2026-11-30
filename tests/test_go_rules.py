@@ -356,6 +356,19 @@ def test_env_kernel_cuda_is_refused_outside_go():
         make_binned_search(make_env("hex", 5), lambda obs: None, BinnedThompsonSearchConfig(env_kernel="cuda"), QSupervisionConfig())
 
 
+def test_env_kernel_cuda_is_refused_where_the_search_has_no_native_step():
+    """The graph search and the single-tree search step with pgx, so the option must not pass silently there."""
+    from scacchi.binned_search import make_binned_search
+    from scacchi.envs import make_env
+    from scacchi.types import BinnedThompsonSearchConfig, QSupervisionConfig
+
+    env = make_env("go_9x9", None)
+    for options in ({}, {"search_kernel": "xla"}, {"search_kernel": "cuda", "single_tree_width": 4}):
+        config = BinnedThompsonSearchConfig(env_kernel="cuda", **options)
+        with pytest.raises(ValueError, match="env_kernel=cuda needs the tree search"):
+            make_binned_search(env, lambda obs: None, config, QSupervisionConfig())
+
+
 @requires_gpu
 def test_binned_search_returns_the_same_targets_with_the_native_step(monkeypatch):
     """The option only swaps the environment step inside the search, so everything the search returns is the same bits."""

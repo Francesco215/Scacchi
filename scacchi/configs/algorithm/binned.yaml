@@ -31,7 +31,8 @@ selfplay:
       # search only, training stays bf16; int8 is the closer and faster of the two).
       network_kernel: xla
       # xla: the environment's pgx step inside the search; cuda: scacchi/native_binned/go_rules,
-      # the same state bit for bit in one kernel (pgx Go up to 9x9 with the JAX search only).
+      # the same state bit for bit in one kernel. Only the tree search on pgx Go up to 9x9 has it
+      # (search_kernel=cuda, or graph_search=false); any other search raises rather than ignore it.
       env_kernel: xla
       fast_search: false
       subtree_reuse: true
