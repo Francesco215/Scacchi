@@ -684,13 +684,12 @@ class AZDirichletNet(AZBeliefNet):
 
 
 class AZBinnedNet(AZBeliefNet):
-    """AlphaZero features with categorical beliefs over win probability."""
+    """AlphaZero features with categorical beliefs over win probability. Two outcomes, no Dirichlet concentration."""
 
-    def __init__(self, *args, bins: BinConfig, **kwargs):
-        if kwargs.get("num_outcomes", 2) != 2:
-            raise ValueError("AZBinnedNet requires binary outcomes")
-        kwargs["num_outcomes"] = 2
-        super().__init__(*args, bins=bins, **kwargs)
+    def __init__(self, num_actions: int, observation_shape: Sequence[int], *, bins: BinConfig, num_channels: int = 64, num_blocks: int = 5,
+                 resnet_v2: bool = True, dtype=jnp.float32, fp8_training: bool = False, rngs: nnx.Rngs):
+        super().__init__(num_actions, observation_shape, num_outcomes=2, num_channels=num_channels, num_blocks=num_blocks, resnet_v2=resnet_v2,
+                         dtype=dtype, dirichlet_concentration_clip=None, bins=bins, fp8_training=fp8_training, rngs=rngs)
 
 
 class RMSNorm(nnx.Module):
@@ -2366,9 +2365,13 @@ def build_model(
             dtype=compute_dtype,
             rngs=rngs,
         )
-    if config.model.network in {"aznet_dirichlet", "aznet_binned"}:
-        model_class = AZBinnedNet if config.model.network == "aznet_binned" else AZDirichletNet
-        return model_class(
+    if config.model.network == "aznet_binned":
+        return AZBinnedNet(
+            num_actions, observation_shape, bins=config.model.bins, num_channels=config.model.num_channels, num_blocks=config.model.num_layers,
+            resnet_v2=config.model.resnet_v2, dtype=compute_dtype, fp8_training=config.model.fp8_training, rngs=rngs,
+        )
+    if config.model.network == "aznet_dirichlet":
+        return AZDirichletNet(
             num_actions=num_actions,
             observation_shape=observation_shape,
             num_outcomes=config.env.resolved_num_outcomes(),
@@ -2384,8 +2387,7 @@ def build_model(
                 config.model.dirichlet_initial_concentration
             ),
             dirichlet_head_parameterization=head_parameterization,
-            bins=config.model.bins if config.model.network == "aznet_binned" else None,
-            fp8_training=bool(getattr(config.model, "fp8_training", False)),
+            fp8_training=config.model.fp8_training,
             rngs=rngs,
         )
     if config.model.network == "aznet_kata_conv":
