@@ -828,16 +828,8 @@ def _native_binned_loss(target, probs, kind, outcome, weight):
     return loss * jnp.where(valid, weight, 0.0)
 
 
-def _compute_dirichlet_losses(
-    logits: jax.Array,
-    alpha_v: jax.Array,
-    alpha_q: jax.Array,
-    data: Sample,
-    config,
-    *,
-    bin_support: jax.Array | None = None,
-) -> tuple[jax.Array, TrainMetrics]:
-    """Shared V/Q masking and reductions for Dirichlet or binned beliefs."""
+def all_losses(logits: jax.Array, alpha_v: jax.Array, alpha_q: jax.Array, data: Sample, config, *, bin_support: jax.Array | None = None) -> tuple[jax.Array, TrainMetrics]:
+    """Every loss term and training metric for one minibatch: the policy, and V and Q as Dirichlet or binned beliefs."""
     native_fields = _native_target_fields(data, data.beta_Q_target, data.beta_V_target)
     policy_loss_mask = _mask_or(data.policy_loss_mask, data.value_mask)
     value_loss_mask = _mask_or(data.value_loss_mask, data.value_mask)
@@ -851,83 +843,30 @@ def _compute_dirichlet_losses(
     policy_target_entropy = _masked_mean(policy_target_entropy, policy_loss_mask)
     policy_kl_hat = jax.lax.stop_gradient(policy_loss - policy_target_entropy)
 
-    categorical_reference_concentration = (
-        config.training.regularization.dirichlet_concentration_clip
-    )
+    categorical_reference_concentration = config.training.regularization.dirichlet_concentration_clip
     dirichlet_loss_mode = str(config.training.losses.dirichlet_loss_mode)
     def native_loss(beta, alpha, kind, outcome, weight):
         if bin_support is not None:
             return _native_binned_loss(beta, alpha, kind, outcome, weight)
         return _native_dirichlet_loss(beta, alpha, kind, outcome, weight, categorical_reference_concentration, dirichlet_loss_mode)
 
-    value_dir_kl = native_loss(
-        beta_v_f32,
-        alpha_v,
-        native_fields["v_target_kind"],
-        native_fields["v_target_outcome"],
-        native_fields["v_target_weight"],
-    )
-    value_dir_kl_loss = _native_masked_mean(
-        value_dir_kl,
-        value_loss_mask,
-        native_fields["v_target_kind"],
-    )
+    value_dir_kl = native_loss(beta_v_f32, alpha_v, native_fields["v_target_kind"], native_fields["v_target_outcome"], native_fields["v_target_weight"])
+    value_dir_kl_loss = _native_masked_mean(value_dir_kl, value_loss_mask, native_fields["v_target_kind"])
 
-    q_dir_kl = native_loss(
-        beta_q_f32,
-        alpha_q,
-        native_fields["q_target_kind"],
-        native_fields["q_target_outcome"],
-        native_fields["q_target_weight"],
-    )
-    q_row_mask = (
-        value_loss_mask
-        if config.training.losses.loss_mask_mode == "value"
-        else search_loss_mask
-    )
-    q_supervised_pair_mask = (
-        data.q_supervised_pair_mask
-        & data.policy_mask
-        & q_row_mask[..., None]
-    )
-    q_pair_weights = jnp.where(
-        q_supervised_pair_mask,
-        data.q_pair_weight,
-        0.0,
-    )
-    q_dir_kl_mask = _native_loss_mask(
-        q_dir_kl,
-        q_supervised_pair_mask,
-        native_fields["q_target_kind"],
-    )
+    q_dir_kl = native_loss(beta_q_f32, alpha_q, native_fields["q_target_kind"], native_fields["q_target_outcome"], native_fields["q_target_weight"])
+    q_row_mask = value_loss_mask if config.training.losses.loss_mask_mode == "value" else search_loss_mask
+    q_supervised_pair_mask = data.q_supervised_pair_mask & data.policy_mask & q_row_mask[..., None]
+    q_pair_weights = jnp.where(q_supervised_pair_mask, data.q_pair_weight, 0.0)
+    q_dir_kl_mask = _native_loss_mask(q_dir_kl, q_supervised_pair_mask, native_fields["q_target_kind"])
     q_pair_reduction = config.training.losses.q_supervision.reduction
     if q_pair_reduction == "mean_over_selected_state_action_pairs":
-        q_dir_kl_loss = _native_masked_mean(
-            q_dir_kl,
-            q_supervised_pair_mask,
-            native_fields["q_target_kind"],
-        )
+        q_dir_kl_loss = _native_masked_mean(q_dir_kl, q_supervised_pair_mask, native_fields["q_target_kind"])
     elif q_pair_reduction == "legacy_normalized_source_weighted_mean":
-        q_pair_weights = jnp.where(
-            q_dir_kl_mask,
-            q_pair_weights,
-            0.0,
-        )
-        q_dir_kl = jnp.where(
-            q_dir_kl_mask,
-            jnp.nan_to_num(q_dir_kl),
-            jnp.zeros_like(q_dir_kl),
-        )
+        q_pair_weights = jnp.where(q_dir_kl_mask, q_pair_weights, 0.0)
+        q_dir_kl = jnp.where(q_dir_kl_mask, jnp.nan_to_num(q_dir_kl), jnp.zeros_like(q_dir_kl))
         q_eps = jnp.asarray(jnp.finfo(q_dir_kl.dtype).eps, dtype=q_dir_kl.dtype)
-        q_dir_kl_loss = jnp.sum(q_pair_weights * q_dir_kl) / jnp.maximum(
-            jnp.sum(q_pair_weights),
-            q_eps,
-        )
-        q_dir_kl_loss = jnp.where(
-            jnp.any(q_supervised_pair_mask) & ~jnp.any(q_dir_kl_mask),
-            jnp.asarray(jnp.nan, dtype=q_dir_kl_loss.dtype),
-            q_dir_kl_loss,
-        )
+        q_dir_kl_loss = jnp.sum(q_pair_weights * q_dir_kl) / jnp.maximum(jnp.sum(q_pair_weights), q_eps)
+        q_dir_kl_loss = jnp.where(jnp.any(q_supervised_pair_mask) & ~jnp.any(q_dir_kl_mask), jnp.asarray(jnp.nan, dtype=q_dir_kl_loss.dtype), q_dir_kl_loss)
     else:
         raise ValueError(f"unknown Q pair reduction: {q_pair_reduction!r}")
 
@@ -939,19 +878,12 @@ def _compute_dirichlet_losses(
             alpha = jnp.stack((1.0 - p, p), axis=-1)
         return _dirichlet_mean_categorical_nll(alpha, outcome_index)
     value_outcome = outcome_nll(alpha_v)
-    value_outcome_mask = outcome_mask & (
-        native_fields["v_target_kind"] != int(TARGET_CATEGORICAL)
-    )
+    value_outcome_mask = outcome_mask & (native_fields["v_target_kind"] != int(TARGET_CATEGORICAL))
     value_outcome_loss = _masked_mean(value_outcome, value_outcome_mask)
     played_alpha_q = _gather_played_action(alpha_q, data.played_action)
     q_outcome = outcome_nll(played_alpha_q)
-    played_q_target_kind = _gather_played_action_field(
-        native_fields["q_target_kind"],
-        data.played_action,
-    )
-    q_outcome_mask = outcome_mask & (
-        played_q_target_kind != int(TARGET_CATEGORICAL)
-    )
+    played_q_target_kind = _gather_played_action_field(native_fields["q_target_kind"], data.played_action)
+    q_outcome_mask = outcome_mask & (played_q_target_kind != int(TARGET_CATEGORICAL))
     q_outcome_loss = _masked_mean(q_outcome, q_outcome_mask)
 
     count_dtype = alpha_v.dtype
@@ -976,73 +908,29 @@ def _compute_dirichlet_losses(
             belief_metrics[f"{lower}_native_target_count"] = native_count
             belief_metrics[f"{lower}_categorical_target_fraction"] = categorical_count / jnp.maximum(native_count, 1)
             continue
-        head_metrics, head_histograms = _head_concentration_metrics(
-            head, alpha, beta, kind, mask, config, count_dtype,
-        )
+        head_metrics, head_histograms = _head_concentration_metrics(head, alpha, beta, kind, mask, config, count_dtype)
         concentration_metrics.update(head_metrics)
         histograms.extend(head_histograms)
 
-    q_supervised_actions_per_row = _masked_mean(
-        jnp.sum(q_supervised_pair_mask.astype(count_dtype), axis=-1),
-        q_row_mask,
-    )
+    q_supervised_actions_per_row = _masked_mean(jnp.sum(q_supervised_pair_mask.astype(count_dtype), axis=-1), q_row_mask)
     q_population_mask = data.policy_mask & q_row_mask[..., None]
-    q_positive_evidence_action_mask = (
-        _mask_or(
-            data.q_positive_evidence_action_mask,
-            jnp.zeros_like(q_population_mask),
-        )
-        & q_population_mask
-    )
-    q_positive_policy_action_mask = (
-        _mask_or(
-            data.q_positive_policy_action_mask,
-            jnp.zeros_like(q_population_mask),
-        )
-        & q_population_mask
-    )
-    q_solved_action_mask = q_population_mask & (
-        native_fields["q_target_kind"] == int(TARGET_CATEGORICAL)
-    )
-    q_positive_evidence_action_count = jnp.sum(
-        q_positive_evidence_action_mask.astype(count_dtype)
-    )
-    q_positive_policy_action_count = jnp.sum(
-        q_positive_policy_action_mask.astype(count_dtype)
-    )
-    q_solved_action_count = jnp.sum(
-        q_solved_action_mask.astype(count_dtype)
-    )
-    q_supervised_action_count = jnp.sum(
-        q_supervised_pair_mask.astype(count_dtype)
-    )
-    q_population_action_count = jnp.sum(
-        q_population_mask.astype(count_dtype)
-    )
-    q_supervised_action_fraction = q_supervised_action_count / jnp.maximum(
-        q_population_action_count,
-        jnp.ones((), dtype=count_dtype),
-    )
+    q_positive_evidence_action_mask = _mask_or(data.q_positive_evidence_action_mask, jnp.zeros_like(q_population_mask)) & q_population_mask
+    q_positive_policy_action_mask = _mask_or(data.q_positive_policy_action_mask, jnp.zeros_like(q_population_mask)) & q_population_mask
+    q_solved_action_mask = q_population_mask & (native_fields["q_target_kind"] == int(TARGET_CATEGORICAL))
+    q_positive_evidence_action_count = jnp.sum(q_positive_evidence_action_mask.astype(count_dtype))
+    q_positive_policy_action_count = jnp.sum(q_positive_policy_action_mask.astype(count_dtype))
+    q_solved_action_count = jnp.sum(q_solved_action_mask.astype(count_dtype))
+    q_supervised_action_count = jnp.sum(q_supervised_pair_mask.astype(count_dtype))
+    q_population_action_count = jnp.sum(q_population_mask.astype(count_dtype))
+    q_supervised_action_fraction = q_supervised_action_count / jnp.maximum(q_population_action_count, jnp.ones((), dtype=count_dtype))
 
     total_loss = sum(
         (
             _weighted_loss_term(config.training.losses.policy_weight, policy_loss),
-            _weighted_loss_term(
-                config.training.losses.value_dir_kl_weight,
-                value_dir_kl_loss,
-            ),
-            _weighted_loss_term(
-                config.training.losses.q_dir_kl_weight,
-                q_dir_kl_loss,
-            ),
-            _weighted_loss_term(
-                config.training.losses.value_outcome_weight,
-                value_outcome_loss,
-            ),
-            _weighted_loss_term(
-                config.training.losses.q_outcome_weight,
-                q_outcome_loss,
-            ),
+            _weighted_loss_term(config.training.losses.value_dir_kl_weight, value_dir_kl_loss),
+            _weighted_loss_term(config.training.losses.q_dir_kl_weight, q_dir_kl_loss),
+            _weighted_loss_term(config.training.losses.value_outcome_weight, value_outcome_loss),
+            _weighted_loss_term(config.training.losses.q_outcome_weight, q_outcome_loss),
         ),
         start=jnp.zeros_like(policy_loss),
     )
@@ -1061,10 +949,7 @@ def _compute_dirichlet_losses(
         value_outcome_loss=value_outcome_loss,
         q_outcome_loss=q_outcome_loss,
         dirichlet_concentration_histogram_counts=jnp.stack(histograms, axis=0) if histograms else jnp.zeros((len(CONCENTRATION_HISTOGRAM_SERIES), CONCENTRATION_HISTOGRAM_NUM_BINS), dtype=count_dtype),
-        dirichlet_head_is_legacy=jnp.asarray(
-            str(config.model.dirichlet_head_parameterization) == "legacy",
-            dtype=count_dtype,
-        ),
+        dirichlet_head_is_legacy=jnp.asarray(str(config.model.dirichlet_head_parameterization) == "legacy", dtype=count_dtype),
         **concentration_metrics,
         **belief_metrics,
         q_supervised_actions_per_row=q_supervised_actions_per_row,
@@ -1089,7 +974,7 @@ def train(model: Any, optimizer: nnx.Optimizer, data: Sample, config):
     def loss_fn(model: Any):
         output = _training_output(model, optimizer, data.obs, config)
         if isinstance(output, binned.BinnedOutput):
-            return _compute_dirichlet_losses(output.logits, output.value_probs, output.action_probs, data, config, bin_support=output.support)
+            return all_losses(output.logits, output.value_probs, output.action_probs, data, config, bin_support=output.support)
         if len(output) == 2:
             logits, value = output
             policy_loss, value_loss = _compute_losses(logits, value, data, config)
@@ -1102,7 +987,7 @@ def train(model: Any, optimizer: nnx.Optimizer, data: Sample, config):
             return policy_loss + value_loss, metrics
 
         logits, alpha_v, alpha_q = output
-        return _compute_dirichlet_losses(logits, alpha_v, alpha_q, data, config)
+        return all_losses(logits, alpha_v, alpha_q, data, config)
 
     (_, metrics), grads = nnx.value_and_grad(
         loss_fn,

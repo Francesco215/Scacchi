@@ -19,7 +19,7 @@ from hydra import compose, initialize_config_dir
 
 from scacchi.checkpoint import _checkpoint_manager_options
 from scacchi.envs import make_env
-from scacchi.loss import _compute_dirichlet_losses, _training_output, make_compute_input_for_lossfn
+from scacchi.loss import all_losses, _training_output, make_compute_input_for_lossfn
 from scacchi.network import build_model
 from scacchi.pipeline import build_optimizer
 from scacchi.play import make_selfplay
@@ -110,7 +110,7 @@ def main():
         """Loss gradient and the parameter update the optimizer makes from it."""
         def loss_fn(m):
             out = _training_output(m, opt, batch.obs, config)
-            return _compute_dirichlet_losses(out.logits, out.value_probs, out.action_probs, batch, config,
+            return all_losses(out.logits, out.value_probs, out.action_probs, batch, config,
                                              bin_support=out.support)[0]
         loss, grads = nnx.value_and_grad(loss_fn)(model)
         before = jax.tree.map(lambda v: v, nnx.state(model, nnx.Param))

@@ -15,7 +15,7 @@ from scacchi.dirichlet_q_search import build_q_supervision
 from scacchi.logger import training_metrics
 from scacchi.loss import (
     Sample,
-    _compute_dirichlet_losses,
+    all_losses,
     _native_dirichlet_loss,
     _native_masked_mean,
 )
@@ -266,7 +266,7 @@ def test_q_population_metrics_use_direct_semantic_counts():
         q_target_distance=jnp.zeros_like(kind, dtype=jnp.int32),
     )
 
-    _, metrics = _compute_dirichlet_losses(
+    _, metrics = all_losses(
         jnp.zeros_like(policy),
         jnp.ones((2, 2)),
         alpha,
