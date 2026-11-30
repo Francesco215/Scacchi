@@ -65,7 +65,7 @@ def test_stored_training_flags_name_the_loop_they_used_to_select() -> None:
 
     for flags in ({"stratified_hex": True}, {"stratified_eval": True}, {"stratified_hex": False, "stratified_eval": True}):
         run = checkpoint._load_checkpoint_config({"env": {"id": "hex"}, "model": {"network": "aznet_dirichlet"}, "eval": dict(flags)})
-        assert run.eval.stratified is True
+        assert not hasattr(run.eval, "stratified")   # the flag is gone: Hex and Go are always evaluated balanced
 
     fast = {"lazy_minibatches": True, "last_step_diagnostics_only": True}
     hex_run = stored({**fast, "symmetry_rot180": True, "symmetry_epochs": 2})

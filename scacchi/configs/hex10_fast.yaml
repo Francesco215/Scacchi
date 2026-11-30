@@ -33,7 +33,6 @@ training:
 eval:
   interval: 10
   batch_size: 512
-  stratified: true
 
 checkpointing:
   directory: checkpoints/fast_hex10_binned_seed0

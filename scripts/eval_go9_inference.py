@@ -38,7 +38,6 @@ def main():
     if not (args.baseline_dir / f"{baseline}.ckpt").is_file():
         parser.error(f"{args.baseline_dir} must contain {baseline}.ckpt")
     config.eval.batch_size = args.games
-    config.eval.stratified = True
     config.eval.baseline_id = baseline
     config.eval.player_search.binned_thompson.num_simulations = 32
     config.eval.baseline_search.kind = SearchKind.gumbel

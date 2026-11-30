@@ -706,6 +706,16 @@ class TrainingLoop(StrEnum):
     fast = "fast"
 
 
+def game_balances_first_move(env_id: str) -> bool:
+    """Whether evaluation gives each player the first move in exactly half of the games.
+
+    It does on Hex and Go, whose states carry the player order that the evaluation sets, so the first-move
+    advantage does not depend on coin flips and each player searches only the half where it is to move.
+    Other games do not expose that order and keep their own random first mover.
+    """
+    return env_id == "hex" or env_id == "go" or env_id.startswith("go_")
+
+
 def game_symmetry(env_id: str) -> str | None:
     """The symmetry of a game's board that training applies, or None for a game that has none here.
 
@@ -757,9 +767,6 @@ class TrainingConfig:
 class EvalConfig:
     interval: int = 5
     batch_size: int = 16
-    # Give each player exactly half of the games as the first mover, and search only the positions where
-    # it is to move. Hex and Go, an even batch_size and one device; anything else is an error.
-    stratified: bool = False
     player_search: SearchConfig = field(default_factory=SearchConfig)
     baseline_search: SearchConfig = field(default_factory=SearchConfig)
     player_action_commitment: ActionCommitmentConfig = field(
@@ -829,11 +836,11 @@ class TrainConfig:
                 f"training.loop=fast needs a binned network; got model.network={self.model.network!r}. "
                 "Its updates compute the binned loss alone, so use training.loop=full for other networks."
             )
-        if self.eval.stratified and self.eval.interval > 0:
-            if not (self.env.id == "hex" or self.env.id == "go" or self.env.id.startswith("go_")):
-                raise ValueError(f"eval.stratified=true supports Hex and Go; got env.id={self.env.id!r}")
-            if self.eval.batch_size % 2:
-                raise ValueError(f"eval.stratified=true needs an even eval.batch_size; got {self.eval.batch_size}")
+        if self.eval.interval > 0 and game_balances_first_move(self.env.id) and self.eval.batch_size % 2:
+            raise ValueError(
+                f"evaluation on {self.env.id} gives each player the first move in exactly half of the games "
+                f"and needs an even eval.batch_size; got {self.eval.batch_size}"
+            )
         if self.training.symmetry:
             if self.training.loop != TrainingLoop.fast:
                 raise ValueError("training.symmetry=true needs training.loop=fast, the loop that applies it")

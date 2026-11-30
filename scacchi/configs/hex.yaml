@@ -77,8 +77,6 @@ training:
 eval:
   interval: 1
   batch_size: 512
-  # true: each player moves first in exactly half of the games (Hex and Go, even batch, one device).
-  stratified: false
   baseline: checkpoint
   baseline_id: null
   player_action_commitment:
