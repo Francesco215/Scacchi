@@ -263,6 +263,10 @@ def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
                 )
 
         hex_env = (migrated.get("env") or {}).get("id") == "hex"
+        stored_eval = migrated.get("eval")
+        if isinstance(stored_eval, dict) and "stratified" not in stored_eval and ({"stratified_hex", "stratified_eval"} & stored_eval.keys()):
+            # one option under two names; either turned stratified evaluation on
+            stored_eval["stratified"] = bool(stored_eval.pop("stratified_hex", False)) | bool(stored_eval.pop("stratified_eval", False))
         if isinstance(migrated.get("training"), dict):
             _migrate_training_loop(migrated["training"])
             _migrate_training_symmetry(migrated["training"], str((migrated.get("env") or {}).get("id") or ""))

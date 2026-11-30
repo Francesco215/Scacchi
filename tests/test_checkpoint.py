@@ -63,6 +63,10 @@ def test_stored_training_flags_name_the_loop_they_used_to_select() -> None:
     with pytest.raises(ValueError, match="no longer a training loop"):
         stored({"lazy_minibatches": True, "last_step_diagnostics_only": False})
 
+    for flags in ({"stratified_hex": True}, {"stratified_eval": True}, {"stratified_hex": False, "stratified_eval": True}):
+        run = checkpoint._load_checkpoint_config({"env": {"id": "hex"}, "model": {"network": "aznet_dirichlet"}, "eval": dict(flags)})
+        assert run.eval.stratified is True
+
     fast = {"lazy_minibatches": True, "last_step_diagnostics_only": True}
     hex_run = stored({**fast, "symmetry_rot180": True, "symmetry_epochs": 2})
     assert (hex_run.training.symmetry, hex_run.training.symmetry_epochs) == ("rot180", 2)

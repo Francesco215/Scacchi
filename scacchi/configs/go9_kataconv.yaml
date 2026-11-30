@@ -75,7 +75,7 @@ training:
 eval:
   interval: 20
   batch_size: 256
-  stratified_eval: true
+  stratified: true
   baseline: pgx
   baseline_id: go_9x9_v0
   player_action_commitment:

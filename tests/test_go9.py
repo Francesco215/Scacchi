@@ -29,7 +29,7 @@ def test_go9_binned_config_selects_binary_outcomes():
     assert config.model.network == "aznet_kata_conv"
     assert config.model.bins.count == 9
     assert config.training.symmetry == "d4"
-    assert config.eval.stratified_eval is True
+    assert config.eval.stratified is True
     assert config.eval.baseline == "pgx"
     assert config.eval.baseline_id == "go_9x9_v0"
 
@@ -109,7 +109,7 @@ def test_stratified_eval_works_on_go9():
         first_legal_player,
         jax.random.PRNGKey(5),
         batch_size=16,
-        stratified_eval=True,
+        stratified=True,
     )
     # Identical deterministic players with exact 8 Black / 8 White split must score exactly 50% with 0 draws.
     assert float(metrics.win_rate) == 0.5

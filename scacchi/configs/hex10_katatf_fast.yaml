@@ -48,7 +48,7 @@ training:
 eval:
   interval: 10
   batch_size: 512
-  stratified_hex: true
+  stratified: true
 
 checkpointing:
   max_to_keep: 1

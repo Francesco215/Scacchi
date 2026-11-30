@@ -94,21 +94,24 @@ def play_eval(
     batch_size: int,
     player_1_id: int = 0,
     parallel: BatchParallel | None = None,
-    stratified_hex: bool = False,
-    stratified_eval: bool = False,
+    stratified: bool = False,
 ) -> EvalMetrics:
+    """Play ``batch_size`` games between the two players and return player 1's results.
+
+    ``stratified`` gives each player exactly half of the games as the first mover and searches only the
+    positions where it is to move. It needs Hex or Go, an even batch and one device, and is an error otherwise.
+    """
     parallel = DISABLED_BATCH_PARALLEL if parallel is None else parallel
     key, init_key = jax.random.split(rng_key)
 
-    env_id = str(getattr(env, "id", "") or "")
-    supports_stratified = env_id == "hex" or env_id == "go" or env_id.startswith("go_")
-    if (
-        (stratified_eval or stratified_hex)
-        and supports_stratified
-        and batch_size >= 2
-        and batch_size % 2 == 0
-        and parallel.device_count == 1
-    ):
+    if stratified:
+        env_id = str(getattr(env, "id", "") or "")
+        if not (env_id == "hex" or env_id == "go" or env_id.startswith("go_")):
+            raise ValueError(f"eval.stratified=true supports Hex and Go; got {env_id!r}")
+        if batch_size < 2 or batch_size % 2:
+            raise ValueError(f"eval.stratified=true splits the games in two halves and needs an even eval.batch_size; got {batch_size}")
+        if parallel.device_count != 1:
+            raise ValueError(f"eval.stratified=true runs on one device; this run has {parallel.device_count}")
         half = batch_size // 2
         init_keys = jax.random.split(init_key, batch_size)
         env_state = jax.vmap(env.init)(init_keys)

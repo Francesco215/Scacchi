@@ -92,12 +92,18 @@ def test_stratified_hex_eval_balances_colors_and_terminates():
         first_legal_player,
         jax.random.PRNGKey(3),
         batch_size=64,
-        stratified_hex=True,
+        stratified=True,
     )
     # Two identical deterministic players with exact 32 Black / 32 White split must score exactly 50%!
     assert float(metrics.win_rate) == 0.5
     assert float(metrics.lose_rate) == 0.5
     assert float(metrics.draw_rate) == 0.0
+
+    # What it cannot do is an error, not an unstratified evaluation.
+    with pytest.raises(ValueError, match="even eval.batch_size"):
+        play_eval(env, first_legal_player, first_legal_player, jax.random.PRNGKey(0), batch_size=63, stratified=True)
+    with pytest.raises(ValueError, match="supports Hex and Go"):
+        play_eval(make_env("connect_four", None), first_legal_player, first_legal_player, jax.random.PRNGKey(0), batch_size=64, stratified=True)
 
 
 def test_dephased_env_init_spreads_step_counts():

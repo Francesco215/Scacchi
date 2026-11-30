@@ -753,8 +753,9 @@ class TrainingConfig:
 class EvalConfig:
     interval: int = 5
     batch_size: int = 16
-    stratified_hex: bool = False
-    stratified_eval: bool = False
+    # Give each player exactly half of the games as the first mover, and search only the positions where
+    # it is to move. Hex and Go, an even batch_size and one device; anything else is an error.
+    stratified: bool = False
     player_search: SearchConfig = field(default_factory=SearchConfig)
     baseline_search: SearchConfig = field(default_factory=SearchConfig)
     player_action_commitment: ActionCommitmentConfig = field(
@@ -824,6 +825,11 @@ class TrainConfig:
                 f"training.loop=fast needs a binned network; got model.network={self.model.network!r}. "
                 "Its updates compute the binned loss alone, so use training.loop=full for other networks."
             )
+        if self.eval.stratified and self.eval.interval > 0:
+            if not (self.env.id == "hex" or self.env.id == "go" or self.env.id.startswith("go_")):
+                raise ValueError(f"eval.stratified=true supports Hex and Go; got env.id={self.env.id!r}")
+            if self.eval.batch_size % 2:
+                raise ValueError(f"eval.stratified=true needs an even eval.batch_size; got {self.eval.batch_size}")
         symmetry = self.training.symmetry
         if symmetry != TrainingSymmetry.none and self.training.loop != TrainingLoop.fast:
             raise ValueError(f"training.symmetry={symmetry} needs training.loop=fast, the loop that applies it")
