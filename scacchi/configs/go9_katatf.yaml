@@ -1,0 +1,34 @@
+# Go 9x9 (komi=7.5, binary 2-outcome) with flat KataGo Transformer
+# (AZKataTransformerBinnedNet, 4L C=192 FFN=512 H=6 D=32, 1.85M params — param-matched to
+# go9_kataconv's 1.77M), SMEM-resident INT8 + FP8-FlashAttention megakernel (network_kernel=int8),
+# CUDA weighted-sum backup, exact D_4 (8x) dihedral symmetry (4 epochs), batched Muon,
+# and equal-budget 32-sim binned vs go_9x9_v0 Gumbel-32 stratified eval.
+# Usage: python -m scacchi.train --config-name go9_katatf
+
+defaults:
+  - go9_kataconv
+  - _self_
+
+model:
+  network: aznet_kata_transformer
+  num_channels: 192
+  num_layers: 4
+  compute_dtype: bfloat16
+  fp8_training: false
+  canonicalize_hex_color: false
+  transformer_heads: 6
+  transformer_ffn_channels: 512
+  transformer_inner_blocks: 1
+  transformer_qk_norm: true
+  transformer_training_kernel: xla
+
+selfplay:
+  search:
+    binned_thompson:
+      network_kernel: int8
+
+checkpointing:
+  directory: checkpoints/go9_katatf_d4x4_seed0
+
+logging:
+  jsonl_path: outputs/go9_katatf_d4x4/history.jsonl

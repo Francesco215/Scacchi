@@ -1076,9 +1076,17 @@ def _compute_dirichlet_losses(
     return total_loss, metrics
 
 
+def _training_output(model, optimizer, observations, config):
+    if getattr(model, "training_kernel", "xla") in {"int8", "int8_fused", "int8_fused_core", "nvfp4", "mxfp8", "nvfp4_ffn_l3"}:
+        # The optimizer step is checkpointed; a resumed run continues its rounding stream.
+        key = jax.random.fold_in(jax.random.key(config.run.seed), optimizer.step[...])
+        return model(observations, train=True, training_key=key)
+    return model(observations, train=True)
+
+
 def train(model: Any, optimizer: nnx.Optimizer, data: Sample, config):
     def loss_fn(model: Any):
-        output = model(data.obs, train=True)
+        output = _training_output(model, optimizer, data.obs, config)
         if isinstance(output, binned.BinnedOutput):
             return _compute_dirichlet_losses(output.logits, output.value_probs, output.action_probs, data, config, bin_support=output.support)
         if len(output) == 2:
@@ -1112,7 +1120,7 @@ def train_binned_fast(
     """Lightweight gradient step for AZBinnedNet without per-step diagnostic reductions."""
 
     def loss_fn(model: Any):
-        output = model(data.obs, train=True)
+        output = _training_output(model, optimizer, data.obs, config)
         logits, alpha_v, alpha_q = output.logits, output.value_probs, output.action_probs
         policy_loss_mask = _mask_or(data.policy_loss_mask, data.value_mask)
         value_loss_mask = _mask_or(data.value_loss_mask, data.value_mask)

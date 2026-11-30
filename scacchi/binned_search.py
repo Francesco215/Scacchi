@@ -160,12 +160,19 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
 
         return search_single_tree
 
-    expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2)
+    env_step = None
+    if config.env_kernel == "cuda":
+        from .native_binned import go_rules
+
+        if not go_rules.supports(env):
+            raise ValueError("search.binned_thompson.env_kernel=cuda needs pgx Go on a board of at most 9x9")
+        env_step = go_rules.make_native_step(env)
+    expand = make_dirichlet_expand_fn(env, evaluator, num_outcomes=2, env_step=env_step)
     if config.search_kernel == "fused":
         resolve_search_kernel("fused", env, 9)  # fail at construction, not at the first trace
 
     from .native_binned.inkling import PackedInkling
-    from .native_binned.kata_tf import PackedKataTf
+    from .native_binned.kata_tf import PackedKataTf, PackedKataTfSm120, SM120_MODES
 
     use_fast = (
         bool(getattr(config, "fast_search", False))
@@ -173,8 +180,11 @@ def make_binned_search(env, evaluator, config, q_supervision_config):
         and (
             getattr(evaluator, "kernel", None) == "int8"
             or (
-                isinstance(getattr(evaluator, "packed", None), (PackedInkling, PackedKataTf))
-                and getattr(evaluator, "kernel", None) in ("int8", "cuda")
+                isinstance(getattr(evaluator, "packed", None), (PackedInkling, PackedKataTf, PackedKataTfSm120))
+                and (
+                    getattr(evaluator, "kernel", None) in ("int8", "cuda")
+                    or getattr(evaluator, "kernel", None) in SM120_MODES
+                )
             )
         )
         and hasattr(evaluator, "packed")

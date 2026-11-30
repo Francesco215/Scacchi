@@ -95,13 +95,16 @@ def play_eval(
     player_1_id: int = 0,
     parallel: BatchParallel | None = None,
     stratified_hex: bool = False,
+    stratified_eval: bool = False,
 ) -> EvalMetrics:
     parallel = DISABLED_BATCH_PARALLEL if parallel is None else parallel
     key, init_key = jax.random.split(rng_key)
 
+    env_id = str(getattr(env, "id", "") or "")
+    supports_stratified = env_id == "hex" or env_id == "go" or env_id.startswith("go_")
     if (
-        stratified_hex
-        and getattr(env, "id", None) == "hex"
+        (stratified_eval or stratified_hex)
+        and supports_stratified
         and batch_size >= 2
         and batch_size % 2 == 0
         and parallel.device_count == 1
@@ -332,7 +335,7 @@ def _play_training_fast_hex(
     from . import binned
     from .dirichlet_mctx.native_targets import TARGET_BINNED
     from .native_binned.inkling import pack_inkling, supports_inkling
-    from .native_binned.kata_tf import pack_kata_tf, supports_kata_tf
+    from .native_binned.kata_tf import SM120_MODES, pack_kata_tf, pack_kata_tf_sm120, supports_kata_tf
     from .native_binned.network import empty_position_cache, pack, supports
     from .native_binned.search import empty_fast_tree_carry, fused_fast_search
     from .play_search import make_action_committer, targets_from_summary
@@ -353,9 +356,12 @@ def _play_training_fast_hex(
             raise ValueError("fast_search for AZInklingBinnedNet requires network_kernel in ('int8', 'cuda')")
         packed, layers_per_block = pack_inkling(model, nk)
     elif supports_kata_tf(model):
-        if nk != "int8":
-            raise ValueError("fast_search for flat AZKataTransformerBinnedNet requires network_kernel='int8'")
-        packed = pack_kata_tf(model, "int8")
+        if nk == "int8":
+            packed = pack_kata_tf(model, "int8")
+        elif nk in SM120_MODES:
+            packed = pack_kata_tf_sm120(model, nk)
+        else:
+            raise ValueError("fast_search for flat AZKataTransformerBinnedNet requires network_kernel='int8' or an SM120 mode")
         layers_per_block = 1
     else:
         raise ValueError(
@@ -492,12 +498,15 @@ def make_selfplay(env, config, parallel: BatchParallel | None = None):
 
     max_num_steps = int(config.selfplay.max_num_steps)
     persistent = bool(getattr(config.selfplay, "persistent_envs", False))
+    from .native_binned.kata_tf import SM120_MODES
+
     use_fast_hex = (
         config.selfplay.search.kind == SearchKind.binned_thompson
         and config.selfplay.search.binned_thompson.single_tree_width is None
         and not config.selfplay.search.binned_thompson.uses_graph_search
         and bool(getattr(config.selfplay.search.binned_thompson, "fast_search", False))
-        and config.selfplay.search.binned_thompson.network_kernel in ("int8", "cuda")
+        and (config.selfplay.search.binned_thompson.network_kernel in ("int8", "cuda")
+             or config.selfplay.search.binned_thompson.network_kernel in SM120_MODES)
         and getattr(env, "id", None) == "hex"
         and int(env.num_actions) <= 128
         and _kernels_available()
@@ -567,7 +576,7 @@ def make_selfplay(env, config, parallel: BatchParallel | None = None):
             if (
                 (supports_resnet(model) and nk == "int8")
                 or (supports_inkling(model) and nk in ("int8", "cuda"))
-                or (supports_kata_tf(model) and nk == "int8")
+                or (supports_kata_tf(model) and (nk == "int8" or nk in SM120_MODES))
             ):
                 return _play_training_fast_hex(
                     env,
