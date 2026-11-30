@@ -52,6 +52,9 @@ training:
   # full: every update computes the whole loss and its diagnostics. fast: binned models on one
   # device, diagnostics on the last update only (TrainingLoop in scacchi/types.py).
   loop: full
+  # none, rot180 (Hex) or d4 (Go); a symmetry needs loop: fast.
+  symmetry: none
+  symmetry_epochs: 1
   losses:
     policy_weight: 1.0
     value_dir_kl_weight: 1.0

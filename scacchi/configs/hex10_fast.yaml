@@ -27,7 +27,7 @@ selfplay:
 training:
   batch_size: 1024
   loop: fast
-  symmetry_rot180: true
+  symmetry: rot180
   symmetry_epochs: 2
 
 eval:

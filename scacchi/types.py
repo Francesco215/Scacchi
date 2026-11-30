@@ -706,6 +706,16 @@ class TrainingLoop(StrEnum):
     fast = "fast"
 
 
+class TrainingSymmetry(StrEnum):
+    """The board symmetry applied to each minibatch. Exactly one; a game without it is an error."""
+
+    none = "none"
+    # The 180-degree rotation of the Hex board (Z_2).
+    rot180 = "rot180"
+    # The eight symmetries of the Go board (D_4).
+    d4 = "d4"
+
+
 @dataclass
 class TrainingConfig:
     batch_size: int = 4096
@@ -716,8 +726,8 @@ class TrainingConfig:
     grad_clip_norm: float | None = None
     muon_weight_decay: float = 0.0
     muon_lr_multiplier: float | None = None
-    symmetry_rot180: bool = False
-    symmetry_d4: bool = False
+    symmetry: TrainingSymmetry = TrainingSymmetry.none
+    # Passes over an iteration's data, each row in a different orientation. Needs a symmetry.
     symmetry_epochs: int = 1
     loop: TrainingLoop = TrainingLoop.full
     losses: TrainingLossConfig = field(default_factory=TrainingLossConfig)
@@ -735,6 +745,8 @@ class TrainingConfig:
         _require_gt("training.grad_clip_norm", self.grad_clip_norm, 0.0)
         _require_ge("training.muon_weight_decay", self.muon_weight_decay, 0.0)
         _require_ge("training.symmetry_epochs", self.symmetry_epochs, 1)
+        if self.symmetry == TrainingSymmetry.none and self.symmetry_epochs != 1:
+            raise ValueError(f"training.symmetry_epochs={self.symmetry_epochs} needs training.symmetry=rot180 or d4")
 
 
 @dataclass
@@ -812,8 +824,13 @@ class TrainConfig:
                 f"training.loop=fast needs a binned network; got model.network={self.model.network!r}. "
                 "Its updates compute the binned loss alone, so use training.loop=full for other networks."
             )
-        if self.training.loop != TrainingLoop.fast and (self.training.symmetry_rot180 or self.training.symmetry_d4):
-            raise ValueError("training.symmetry_rot180 and training.symmetry_d4 need training.loop=fast, the loop that applies them")
+        symmetry = self.training.symmetry
+        if symmetry != TrainingSymmetry.none and self.training.loop != TrainingLoop.fast:
+            raise ValueError(f"training.symmetry={symmetry} needs training.loop=fast, the loop that applies it")
+        if symmetry == TrainingSymmetry.rot180 and self.env.id != "hex":
+            raise ValueError(f"training.symmetry=rot180 is the rotation of the Hex board; got env.id={self.env.id!r}")
+        if symmetry == TrainingSymmetry.d4 and not (self.env.id == "go" or self.env.id.startswith("go_")):
+            raise ValueError(f"training.symmetry=d4 is the symmetry group of the Go board; got env.id={self.env.id!r}")
         active_weights = self.training.losses.active_dirichlet_weights()
         if self.model.network not in belief_networks and active_weights:
             weights = ", ".join(active_weights)

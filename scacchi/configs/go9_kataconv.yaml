@@ -53,7 +53,7 @@ training:
   muon_weight_decay: 0.02
   muon_lr_multiplier: 5.0
   loop: fast
-  symmetry_d4: true
+  symmetry: d4
   symmetry_epochs: 4
   losses:
     policy_weight: 1.0

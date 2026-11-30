@@ -63,6 +63,13 @@ def test_stored_training_flags_name_the_loop_they_used_to_select() -> None:
     with pytest.raises(ValueError, match="no longer a training loop"):
         stored({"lazy_minibatches": True, "last_step_diagnostics_only": False})
 
+    fast = {"lazy_minibatches": True, "last_step_diagnostics_only": True}
+    hex_run = stored({**fast, "symmetry_rot180": True, "symmetry_epochs": 2})
+    assert (hex_run.training.symmetry, hex_run.training.symmetry_epochs) == ("rot180", 2)
+    # a flag for the other game never applied
+    ignored = stored({**fast, "symmetry_rot180": False, "symmetry_d4": True, "symmetry_epochs": 4})
+    assert (ignored.training.symmetry, ignored.training.symmetry_epochs) == ("none", 1)
+
 
 def _stored_binned_run(env_id: str, selfplay: dict[str, Any], player: dict[str, Any]) -> Config:
     return checkpoint._load_checkpoint_config(

@@ -222,6 +222,24 @@ def _migrate_training_loop(training: dict[str, Any]) -> None:
     training["loop"] = "fast" if lazy else "full"
 
 
+def _migrate_training_symmetry(training: dict[str, Any], env_id: str) -> None:
+    """Name the symmetry that a stored run's two flags applied.
+
+    ``symmetry_d4`` applied on Go and ``symmetry_rot180`` on Hex; a flag for the other game did nothing.
+    """
+    if "symmetry" in training or not ({"symmetry_rot180", "symmetry_d4"} & training.keys()):
+        return
+    rot180 = bool(training.pop("symmetry_rot180", False))
+    d4 = bool(training.pop("symmetry_d4", False))
+    if d4 and (env_id == "go" or env_id.startswith("go_")):
+        training["symmetry"] = "d4"
+    elif rot180 and env_id == "hex":
+        training["symmetry"] = "rot180"
+    else:
+        training["symmetry"] = "none"
+        training["symmetry_epochs"] = 1
+
+
 def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
     """Load current or pre-nested-schema checkpoint metadata.
 
@@ -247,6 +265,7 @@ def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
         hex_env = (migrated.get("env") or {}).get("id") == "hex"
         if isinstance(migrated.get("training"), dict):
             _migrate_training_loop(migrated["training"])
+            _migrate_training_symmetry(migrated["training"], str((migrated.get("env") or {}).get("id") or ""))
 
         def migrate_search(search: Any, *, selfplay: bool = False) -> None:
             if not isinstance(search, dict):

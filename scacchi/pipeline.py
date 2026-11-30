@@ -11,7 +11,7 @@ from .network import AZBinnedNet
 from .play import make_selfplay
 from .play import TrainingSamples
 from .distributed import DISABLED_BATCH_PARALLEL, BatchParallel, assert_batch_axis_sharded
-from .types import Config, TrainingLoop
+from .types import Config, TrainingLoop, TrainingSymmetry
 
 
 def _muon_weight_dimension_numbers(params: Any) -> Any:
@@ -190,8 +190,8 @@ def build_optimizer(model: nnx.Module, config: Config) -> nnx.Optimizer:
     if config.training.lr_decay_after_iters is not None and config.training.lr_decay_factor != 1.0:
         rows_per_iteration = max(1, config.selfplay.batch_size * config.selfplay.max_num_steps)
         updates_per_iteration = max(1, rows_per_iteration // config.training.batch_size)
-        if getattr(config.training, "symmetry_rot180", False) or getattr(config.training, "symmetry_d4", False):
-            updates_per_iteration *= max(1, int(getattr(config.training, "symmetry_epochs", 1)))
+        if config.training.symmetry != TrainingSymmetry.none:
+            updates_per_iteration *= config.training.symmetry_epochs
         if config.training.max_updates_per_iter is not None:
             updates_per_iteration = min(updates_per_iteration, config.training.max_updates_per_iter)
         boundary = config.training.lr_decay_after_iters * updates_per_iteration
@@ -409,11 +409,9 @@ def _train_minibatches_fast(
     batch_size, num_steps = samples.obs.shape[:2]
     total_rows = batch_size * num_steps
     train_bs = int(config.training.batch_size)
-    env_id = str(getattr(config.env, "id", "") or "")
-    use_d4 = bool(getattr(config.training, "symmetry_d4", False)) and (env_id == "go" or env_id.startswith("go_"))
-    use_rot180 = (not use_d4) and bool(getattr(config.training, "symmetry_rot180", False)) and env_id == "hex"
-    use_sym = use_d4 or use_rot180
-    epochs = max(1, int(getattr(config.training, "symmetry_epochs", 1))) if use_sym else 1
+    use_d4 = config.training.symmetry == TrainingSymmetry.d4
+    use_rot180 = config.training.symmetry == TrainingSymmetry.rot180
+    epochs = config.training.symmetry_epochs
     updates_per_epoch = total_rows // train_bs
     if updates_per_epoch < 1:
         raise ValueError(f"total_rows={total_rows} < training.batch_size={train_bs}")
