@@ -204,6 +204,24 @@ def _migrate_binned_search(settings: dict[str, Any], *, hex_env: bool, selfplay:
     )
 
 
+def _migrate_training_loop(training: dict[str, Any]) -> None:
+    """Name the training loop that a stored run's two flags used to select.
+
+    ``lazy_minibatches`` and ``last_step_diagnostics_only`` were only ever set together, and together
+    they are ``loop: fast``. One without the other has no equivalent and is refused, not approximated.
+    """
+    if "loop" in training or not ({"lazy_minibatches", "last_step_diagnostics_only"} & training.keys()):
+        return
+    lazy = bool(training.pop("lazy_minibatches", False))
+    last_step = bool(training.pop("last_step_diagnostics_only", False))
+    if lazy != last_step:
+        raise ValueError(
+            "the stored run set only one of training.lazy_minibatches and training.last_step_diagnostics_only; "
+            "that combination is no longer a training loop"
+        )
+    training["loop"] = "fast" if lazy else "full"
+
+
 def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
     """Load current or pre-nested-schema checkpoint metadata.
 
@@ -227,6 +245,8 @@ def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
                 )
 
         hex_env = (migrated.get("env") or {}).get("id") == "hex"
+        if isinstance(migrated.get("training"), dict):
+            _migrate_training_loop(migrated["training"])
 
         def migrate_search(search: Any, *, selfplay: bool = False) -> None:
             if not isinstance(search, dict):

@@ -51,6 +51,19 @@ def test_legacy_flat_checkpoint_config_loads_for_solved_baselines() -> None:
     assert config.eval.batch_size == 64
 
 
+def test_stored_training_flags_name_the_loop_they_used_to_select() -> None:
+    def stored(training: dict[str, Any]) -> Config:
+        return checkpoint._load_checkpoint_config({"env": {"id": "hex", "num_outcomes": 2}, "model": {"network": "aznet_binned"},
+                                                   "selfplay": {"search": {"kind": "binned_thompson"}},
+                                                   "eval": {"player_search": {"kind": "binned_thompson"}}, "training": training})
+
+    assert stored({"lazy_minibatches": True, "last_step_diagnostics_only": True}).training.loop == "fast"
+    assert stored({"lazy_minibatches": False, "last_step_diagnostics_only": False}).training.loop == "full"
+    assert stored({}).training.loop == "full"
+    with pytest.raises(ValueError, match="no longer a training loop"):
+        stored({"lazy_minibatches": True, "last_step_diagnostics_only": False})
+
+
 def _stored_binned_run(env_id: str, selfplay: dict[str, Any], player: dict[str, Any]) -> Config:
     return checkpoint._load_checkpoint_config(
         {

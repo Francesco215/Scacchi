@@ -24,6 +24,7 @@ from .histogram import (
     CONCENTRATION_HISTOGRAM_SERIES,
 )
 from . import binned
+from .types import TrainingLoop
 
 if TYPE_CHECKING:
     from .play import TrainingSamples
@@ -261,7 +262,7 @@ def make_compute_input_for_lossfn(
 
         loss_mask_mode = config.training.losses.loss_mask_mode
         need_value_tgt = (
-            not getattr(config.training, "last_step_diagnostics_only", False)
+            config.training.loop != TrainingLoop.fast
             or config.training.losses.policy_target_mode == "winner_action"
             or config.training.losses.value_outcome_weight != 0.0
             or config.training.losses.q_outcome_weight != 0.0
@@ -351,7 +352,7 @@ def make_compute_input_for_lossfn(
                 native_targets,
             )
 
-        if getattr(config.training, "lazy_minibatches", False):
+        if config.training.loop == TrainingLoop.fast:
             policy_tgt = policy_tgt.astype(jnp.bfloat16)
             beta_q_target = beta_q_target.astype(jnp.bfloat16)
             beta_v_target = beta_v_target.astype(jnp.bfloat16)

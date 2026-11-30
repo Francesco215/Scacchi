@@ -49,6 +49,9 @@ training:
   lr_decay_after_iters: null
   lr_decay_factor: 1.0
   grad_clip_norm: 1.0
+  # full: every update computes the whole loss and its diagnostics. fast: binned models on one
+  # device, diagnostics on the last update only (TrainingLoop in scacchi/types.py).
+  loop: full
   losses:
     policy_weight: 1.0
     value_dir_kl_weight: 1.0

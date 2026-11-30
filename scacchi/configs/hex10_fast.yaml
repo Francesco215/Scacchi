@@ -26,8 +26,7 @@ selfplay:
 
 training:
   batch_size: 1024
-  lazy_minibatches: true
-  last_step_diagnostics_only: true
+  loop: fast
   symmetry_rot180: true
   symmetry_epochs: 2
 

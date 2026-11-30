@@ -694,6 +694,18 @@ class TrainingRegularizationConfig:
         )
 
 
+class TrainingLoop(StrEnum):
+    """How an iteration's self-play data becomes parameter updates. Exactly one runs."""
+
+    # The minibatches are cut up front and every update computes the full loss with all of its
+    # diagnostics (scacchi.loss.train). Any model, any number of devices.
+    full = "full"
+    # Each update gathers its own rows when it runs, the search targets are kept in bf16, and only
+    # the last update of an iteration computes the diagnostics; the others compute the loss alone
+    # (scacchi.loss.train_binned_fast). Binned models on one device.
+    fast = "fast"
+
+
 @dataclass
 class TrainingConfig:
     batch_size: int = 4096
@@ -707,8 +719,7 @@ class TrainingConfig:
     symmetry_rot180: bool = False
     symmetry_d4: bool = False
     symmetry_epochs: int = 1
-    lazy_minibatches: bool = False
-    last_step_diagnostics_only: bool = False
+    loop: TrainingLoop = TrainingLoop.full
     losses: TrainingLossConfig = field(default_factory=TrainingLossConfig)
     regularization: TrainingRegularizationConfig = field(
         default_factory=TrainingRegularizationConfig
@@ -796,6 +807,13 @@ class TrainConfig:
         }
         belief_networks = dirichlet_networks | binned_networks
         num_outcomes = self.env.resolved_num_outcomes()
+        if self.training.loop == TrainingLoop.fast and self.model.network not in binned_networks:
+            raise ValueError(
+                f"training.loop=fast needs a binned network; got model.network={self.model.network!r}. "
+                "Its updates compute the binned loss alone, so use training.loop=full for other networks."
+            )
+        if self.training.loop != TrainingLoop.fast and (self.training.symmetry_rot180 or self.training.symmetry_d4):
+            raise ValueError("training.symmetry_rot180 and training.symmetry_d4 need training.loop=fast, the loop that applies them")
         active_weights = self.training.losses.active_dirichlet_weights()
         if self.model.network not in belief_networks and active_weights:
             weights = ", ".join(active_weights)

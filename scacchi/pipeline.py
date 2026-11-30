@@ -11,7 +11,7 @@ from .network import AZBinnedNet
 from .play import make_selfplay
 from .play import TrainingSamples
 from .distributed import DISABLED_BATCH_PARALLEL, BatchParallel, assert_batch_axis_sharded
-from .types import Config
+from .types import Config, TrainingLoop
 
 
 def _muon_weight_dimension_numbers(params: Any) -> Any:
@@ -402,7 +402,10 @@ def _train_minibatches_fast(
     config: Config,
     num_actions: int,
 ) -> TrainMetrics:
-    """Lazy per-step gather + optional Z_2 (Hex) or D_4 (Go) symmetry epochs + last-step-only diagnostics."""
+    """``training.loop=fast``: lazy per-step gather, optional Z_2 (Hex) or D_4 (Go) symmetry epochs, and the
+    diagnostics on the last update only (the others run ``train_binned_fast``, the loss alone)."""
+    if getattr(model, "bins", None) is None:
+        raise ValueError("training.loop=fast needs a binned model")
     batch_size, num_steps = samples.obs.shape[:2]
     total_rows = batch_size * num_steps
     train_bs = int(config.training.batch_size)
@@ -461,12 +464,7 @@ def _train_minibatches_fast(
             mb = _apply_hex_rot180(mb, syms, num_actions - 1)
         return mb
 
-    last_only = (
-        bool(getattr(config.training, "last_step_diagnostics_only", False))
-        and getattr(model, "bins", None) is not None
-        and num_updates > 1
-    )
-    if not last_only:
+    if num_updates == 1:  # the only update is the last one
         @nnx.scan(in_axes=(nnx.Carry, 0, 0), out_axes=(nnx.Carry, 0))
         def full_scan_step(state, ixs, syms):
             m, opt = state
@@ -517,15 +515,9 @@ def make_training_iteration(env, config, parallel: BatchParallel | None = None):
     selfplay = make_selfplay(env, config, parallel=parallel)
     num_actions = int(env.num_actions)
     compute_input_for_lossfn = make_compute_input_for_lossfn(config, parallel=parallel)
-    use_fast_train = (
-        parallel.device_count == 1
-        and (
-            bool(getattr(config.training, "lazy_minibatches", False))
-            or bool(getattr(config.training, "symmetry_rot180", False))
-            or bool(getattr(config.training, "symmetry_d4", False))
-            or bool(getattr(config.training, "last_step_diagnostics_only", False))
-        )
-    )
+    fast_loop = config.training.loop == TrainingLoop.fast
+    if fast_loop and parallel.device_count != 1:
+        raise ValueError(f"training.loop=fast runs on one device; this run has {parallel.device_count}. Use training.loop=full")
 
     @nnx.jit
     def train_from_selfplay_data(
@@ -535,7 +527,7 @@ def make_training_iteration(env, config, parallel: BatchParallel | None = None):
         perm_key: jax.Array,
     ) -> TrainMetrics:
         samples = compute_input_for_lossfn(data)
-        if use_fast_train:
+        if fast_loop:
             metrics = _train_minibatches_fast(model, optimizer, samples, perm_key, config, num_actions)
             return _with_data_stats(metrics, data, num_actions)
         minibatches = make_minibatches(
