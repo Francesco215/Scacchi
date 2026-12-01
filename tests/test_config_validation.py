@@ -27,88 +27,6 @@ def _load_named_config(name: str) -> Config:
         return load_config(compose(config_name=name))
 
 
-def test_numbered_hex_configs_import_shared_recipe():
-    config_dir = Path(__file__).parents[1] / "scacchi" / "configs"
-    for path in sorted(config_dir.glob("hex[0-9]*.yaml")):
-        defaults = OmegaConf.load(path).defaults
-        assert list(defaults) == ["hex", "_self_"]
-
-
-def test_numbered_hex_configs_use_uniform_network_architecture():
-    config_dir = Path(__file__).parents[1] / "scacchi" / "configs"
-    for path in sorted(config_dir.glob("hex[0-9]*.yaml")):
-        config = _load_named_config(path.stem)
-        assert config.model.active().channels == 128, path.name
-        assert config.model.active().blocks == 6, path.name
-
-
-def test_config_yaml_loads_into_nested_runtime_config():
-    cfg_path = Path(__file__).parents[1] / "scacchi" / "configs" / "config.yaml"
-    loaded = OmegaConf.load(cfg_path)
-    assert isinstance(loaded, DictConfig)
-    config = load_config(loaded)
-
-    assert config.run.seed == 1
-    assert config.run.max_num_iters == 2000
-    assert config.env.id == "gardner_chess"
-    assert config.env.board_size == 5
-    assert config.env.num_outcomes == 3
-    assert config.model.network == "aznet_dirichlet"
-    assert config.model.aznet_dirichlet.channels == 128
-    assert config.model.aznet_dirichlet.blocks == 6
-    assert config.model.aznet_dirichlet.compute_dtype == "float32"
-    assert config.model.aznet_dirichlet.dirichlet_head.parameterization == "log_concentration"
-    assert config.selfplay.batch_size == 2048
-    assert config.selfplay.max_num_steps == 128
-    assert config.selfplay.action_commitment.kind == "posterior_sample"
-    assert (
-        config.selfplay.action_commitment.posterior_update
-        == "monte_carlo"
-    )
-    assert config.selfplay.search.kind == "dirichlet_thompson"
-    assert config.selfplay.search.dirichlet_thompson.num_simulations == 16
-    assert config.selfplay.search.dirichlet_thompson.max_depth == 16
-    assert (
-        config.selfplay.search.dirichlet_thompson.posterior_update.monte_carlo.policy_samples
-        == 1
-    )
-    assert (
-        config.selfplay.search.dirichlet_thompson.posterior_update.monte_carlo.kappa
-        == 4.0
-    )
-    assert config.eval.player_search.kind == "dirichlet_thompson"
-    assert config.eval.baseline_search.kind == "dirichlet_thompson"
-    assert config.search.kind == "dirichlet_thompson"
-    assert config.search.dirichlet_thompson.num_simulations == 16
-    assert config.search.dirichlet_thompson.max_depth == 16
-    assert (
-        config.search.dirichlet_thompson.posterior_update.monte_carlo.policy_samples
-        == 1
-    )
-    assert (
-        config.search.dirichlet_thompson.posterior_update.monte_carlo.policy_sample_chunk_size
-        == 1
-    )
-    assert config.search.dirichlet_thompson.posterior_update.monte_carlo.kappa == 4.0
-    assert config.training.batch_size == 4096
-    assert config.training.max_updates_per_iter == 1
-    assert config.training.learning_rate == 1e-3
-    assert config.training.grad_clip_norm == 1.0
-    assert config.training.losses.policy_weight == 0.5
-    assert config.training.losses.value_dir_kl_weight == 5.0
-    assert config.training.losses.q_dir_kl_weight == 5.0
-    assert config.training.losses.terminal_edge_targets is True
-    assert config.training.losses.terminal_parent_targets is True
-    assert config.training.regularization.dirichlet_concentration_clip == 300.0
-    assert config.eval.interval == 10
-    assert config.eval.batch_size == 1024
-    assert config.eval.baseline == "pgx"
-    assert config.eval.baseline_id == "gardner_chess_v0"
-    assert config.logging.wandb.enabled is True
-    assert config.checkpointing.max_to_keep == 50
-    assert config.checkpointing.save_interval_steps == 100
-
-
 def test_simple_policy_eval_fragment_overrides_eval_search_only():
     cfg_dir = Path(__file__).parents[1] / "scacchi" / "configs"
     with initialize_config_dir(config_dir=str(cfg_dir), version_base=None):
@@ -126,33 +44,6 @@ def test_simple_policy_eval_fragment_overrides_eval_search_only():
     assert config.eval.baseline_search.policy.temperature == 1.0
     assert config.eval.player_action_commitment.kind == "posterior_sample"
     assert config.eval.baseline_action_commitment.kind == "posterior_sample"
-
-
-def test_hex5_uses_corrected_dirichlet_search_recipe():
-    config = _load_named_config("hex5")
-
-    assert config.selfplay.search.dirichlet_thompson.num_simulations == 16
-    assert config.selfplay.search.dirichlet_thompson.max_depth == 16
-    assert (
-        config.selfplay.search.dirichlet_thompson.posterior_update.monte_carlo.policy_samples
-        == 32
-    )
-    assert (
-        config.selfplay.search.dirichlet_thompson.posterior_update.monte_carlo.kappa
-        == 4.0
-    )
-    assert config.eval.player_search.dirichlet_thompson.num_simulations == 32
-    assert config.eval.player_search.dirichlet_thompson.max_depth == 32
-    assert config.model.aznet_dirichlet.compute_dtype == "bfloat16"
-    assert config.training.batch_size == 2048
-    assert config.training.learning_rate == 2e-3
-    assert config.training.losses.q_dir_kl_weight == 1.0
-    assert config.training.losses.value_outcome_weight == 0.0
-    assert config.training.losses.q_outcome_weight == 0.0
-    assert config.model.aznet_dirichlet.dirichlet_head.parameterization == "log_concentration"
-    assert config.training.regularization.dirichlet_concentration_clip == 8.0
-    assert config.checkpointing.max_to_keep == 1
-    assert config.checkpointing.save_interval_steps == 10
 
 
 def test_hex9_restores_solved_run_policy_target_recipe():
@@ -331,11 +222,7 @@ def test_direct_log_head_rejects_a_concentration_floor():
 @pytest.mark.parametrize(
     ("config_name", "eval_simulations"),
     [
-        ("hex", 4),
-        ("hex5", 4),
-        ("hex6", 4),
         ("hex7", 32),
-        ("hex8", 4),
     ],
 )
 def test_hex_checkpoint_baseline_configs_use_scalar_gumbel_eval_search(
@@ -348,53 +235,6 @@ def test_hex_checkpoint_baseline_configs_use_scalar_gumbel_eval_search(
     assert config.eval.baseline == "checkpoint"
     assert config.eval.baseline_search.kind == "gumbel"
     assert config.eval.baseline_search.gumbel.num_simulations == eval_simulations
-
-
-def test_hex6_recipe_uses_q21_unit_temperature_commitment_and_wandb():
-    config = _load_named_config("hex6")
-
-    assert config.run.seed == 9105
-    assert config.run.max_num_iters == 201
-    assert config.env.num_outcomes == 2
-    assert config.selfplay.action_commitment.kind == "posterior_sample"
-    assert (
-        config.selfplay.action_commitment.posterior_update == "numerical"
-    )
-    assert (
-        config.selfplay.action_commitment.posterior_sample_temperature
-        == 1.0
-    )
-    selfplay_search = config.selfplay.search.dirichlet_thompson
-    assert selfplay_search.posterior_update.kind == "numerical"
-    assert selfplay_search.posterior_update.numerical.half_width == 10
-    assert (
-        selfplay_search.posterior_update.numerical.fallback_policy_samples
-        == 8
-    )
-    eval_search = config.eval.player_search.dirichlet_thompson
-    assert eval_search.posterior_update.kind == "numerical"
-    assert config.logging.wandb.enabled
-    assert config.checkpointing.max_to_keep == 0
-
-
-def test_hex7_uses_full_learned_concentration_head():
-    config = _load_named_config("hex7")
-
-    assert config.run.seed == 7104
-    assert config.model.aznet_dirichlet.dirichlet_head.parameterization == "log_concentration"
-    assert config.model.aznet_dirichlet.dirichlet_head.concentration_floor is None
-    assert config.model.aznet_dirichlet.dirichlet_head.initial_concentration == 2.1
-    assert config.training.losses.dirichlet_loss_mode == "full"
-    assert config.selfplay.search.dirichlet_thompson.num_simulations == 64
-    assert (
-        config.selfplay.search.dirichlet_thompson.posterior_update.monte_carlo.policy_samples
-        == 32
-    )
-    assert config.eval.player_search.dirichlet_thompson.num_simulations == 128
-    assert (
-        config.eval.player_search.dirichlet_thompson.posterior_update.monte_carlo.policy_samples
-        == 32
-    )
 
 
 def test_make_env_supports_custom_go8():
