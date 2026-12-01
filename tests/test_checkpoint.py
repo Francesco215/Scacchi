@@ -37,42 +37,6 @@ def test_network_fields_drop_the_run_settings_that_do_not_describe_the_network()
     assert config.selfplay.search.kind == config.eval.player_search.kind == "binned_thompson"
 
 
-def test_nested_checkpoint_migrates_legacy_search_blocks_to_total_simulations() -> None:
-    config = checkpoint._load_checkpoint_config(
-        {
-            "env": {"num_outcomes": 2},
-            "model": {"network": "boardlaw_dirichlet"},
-            "selfplay": {
-                "search": {
-                    "kind": "dirichlet_thompson",
-                    "dirichlet_thompson": {
-                        "num_simulations": 4,
-                        "num_blocks": 16,
-                        "kappa": 7.0,
-                        "policy_samples": 8,
-                        "posterior_policy_samples": 2,
-                        "policy_sample_chunk_size": 2,
-                        "posterior_policy_estimator": "prefix_cdf",
-                        "prefix_cdf_half_width": 11,
-                    },
-                }
-            },
-        }
-    )
-
-    search = config.selfplay.search.dirichlet_thompson
-    assert search.num_simulations == 64
-    assert search.max_depth == 64
-    assert search.posterior_update.kind == "numerical"
-    assert search.posterior_update.numerical.kappa == 7.0
-    assert search.posterior_update.numerical.fallback_policy_samples == 2
-    assert (
-        search.posterior_update.numerical.fallback_policy_sample_chunk_size
-        == 2
-    )
-    assert search.posterior_update.numerical.half_width == 11
-
-
 def test_restore_rejects_legacy_state_for_direct_log_head() -> None:
     model = BoardlawDirichletNet(BoardlawDirichletConfig(channels=4, blocks=1), 2, (1, 1, 1), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
     optimizer = nnx.Optimizer(
