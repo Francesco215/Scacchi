@@ -40,13 +40,17 @@ def terminal_outcome_from_reward(
     return outcome.astype(jnp.int8)
 
 
-def make_dirichlet_expand_fn(env: Any, evaluator: Any, *, num_outcomes: int | None = None):
-    """Build the native environment-step plus leaf-evaluation function."""
+def make_dirichlet_expand_fn(env: Any, evaluator: Any, *, num_outcomes: int | None = None, env_step: Any = None):
+    """Build the native environment-step plus leaf-evaluation function.
+
+    ``env_step(states, actions)`` steps a batch of states; the default is the environment's own step.
+    """
+    step_batch = jax.vmap(env.step) if env_step is None else env_step
 
     def expand_fn(_, rng_key: jax.Array, action: jax.Array, env_state: Any):
         del rng_key
         parent_player = env_state.current_player
-        child_state = jax.vmap(env.step)(env_state, action)
+        child_state = step_batch(env_state, action)
         prediction = evaluator(child_state.observation)
         alpha_v = _required_output(prediction.alpha_v, "alpha_v")
         alpha_q = _required_output(prediction.alpha_q, "alpha_q")

@@ -76,12 +76,20 @@ ffi::Error run_kata_tf_common(
   const auto od = obs.dimensions();
   const int max_boards = static_cast<int>(od[0]);
   const int side = static_cast<int>(od[1]);
+  const int in_ch = static_cast<int>(od[3]);
   const int cells = side * side;
+  const int stem_k = static_cast<int>(stem_w.dimensions()[0]);
+  const int stem_in = stem_k / 9;
+  const int canon_hex = (in_ch == 4 && stem_in == 3 && A == cells + 1) ? 1 : 0;
   const int L = static_cast<int>(w_out.dimensions()[0]);
   const int FFN = static_cast<int>(w_down.dimensions()[2]);
   if (max_boards <= 0) return ffi::Error::Success();
   if (cells > 121) {
-    return ffi::Error::InvalidArgument("kata_tf_board_int8 supports Hex boards up to 11x11 (cells <= 121)");
+    return ffi::Error::InvalidArgument("kata_tf_board_int8 supports square boards up to 11x11 (cells <= 121)");
+  }
+  if (in_ch < 1 || in_ch > 31 || stem_k != 9 * stem_in ||
+      (canon_hex ? stem_in != 3 : stem_in != in_ch + 1)) {
+    return ffi::Error::InvalidArgument("kata_tf_board_int8 invalid stem_in/in_ch shape");
   }
 
   KataTfParams p{};
@@ -90,6 +98,9 @@ ffi::Error run_kata_tf_common(
   p.max_boards = max_boards;
   p.side = side;
   p.cells = cells;
+  p.in_ch = in_ch;
+  p.stem_in = stem_in;
+  p.canon_hex = canon_hex;
   p.A = A;
   p.K = K;
   p.L = L;

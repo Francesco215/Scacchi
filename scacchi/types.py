@@ -167,12 +167,20 @@ class ModelConfig:
     transformer_inner_blocks: int = 2
     transformer_qk_norm: bool = True
     transformer_infer_chunk_size: int = 512
+    transformer_training_kernel: str = "xla"
     inkling_kv_heads: int = 2
     inkling_passes: int = 1
     inkling_gate_rank: int = 32
     inkling_layers_per_block: int = 2
 
     def __post_init__(self) -> None:
+        if self.transformer_training_kernel not in {
+            "xla", "fused_bf16", "persistent_bf16", "int8", "int8_switchback", "nvfp4", "mxfp8", "nvfp4_ffn_l3",
+            "int8_fused", "int8_fused_core",
+        }:
+            raise ValueError(f"Unknown model.transformer_training_kernel {self.transformer_training_kernel!r}")
+        if self.transformer_training_kernel != "xla" and self.network != "aznet_kata_transformer":
+            raise ValueError("transformer_training_kernel requires the Kata transformer")
         _require_gt(
             "model.dirichlet_concentration_floor",
             self.dirichlet_concentration_floor,
@@ -401,6 +409,11 @@ class BinnedThompsonSearchConfig:
     # training stays bf16). int8 is both closer to the bf16 network and faster;
     # see scacchi/native_binned/network.py.
     network_kernel: str = "xla"
+    # Which code steps the environment when the JAX search expands a leaf (search_kernel xla or cuda;
+    # the fused Hex searches carry their own rules). "xla": the environment's own pgx step. "cuda":
+    # scacchi.native_binned.go_rules, one kernel that returns the same state bit for bit, so the trees
+    # are the same; pgx Go on boards up to 9x9 only.
+    env_kernel: str = "xla"
     fast_search: bool = False
     subtree_reuse: bool = True
     position_cache: bool = True
@@ -425,10 +438,28 @@ class BinnedThompsonSearchConfig:
             raise ValueError("search.binned_thompson.early_stop_evpi must be in [0, 1]")
         if not (0.0 < float(self.playout_cap_prob) <= 1.0):
             raise ValueError("search.binned_thompson.playout_cap_prob must be in (0, 1]")
-        if self.network_kernel not in {"xla", "cuda", "fp8", "int8", "int8_14"}:
-            raise ValueError("search.binned_thompson.network_kernel must be xla, cuda, fp8, int8 or int8_14")
+        if self.network_kernel not in {
+            "xla",
+            "cuda",
+            "fp8",
+            "int8",
+            "int8_14",
+            "int8_fused",
+            "mxfp8",
+            "nvfp4",
+            "nvfp4_rtn",
+            "nvfp4_ffn",
+            "nvfp4_l3",
+            "nvfp4_ffn_l3",
+        }:
+            raise ValueError(
+                "search.binned_thompson.network_kernel must be xla, cuda, fp8, int8, int8_14, int8_fused, "
+                "mxfp8, nvfp4, nvfp4_rtn, nvfp4_ffn, nvfp4_l3 or nvfp4_ffn_l3"
+            )
         if self.search_kernel not in {"auto", "fused", "cuda", "xla"}:
             raise ValueError("search.binned_thompson.search_kernel must be auto, fused, cuda or xla")
+        if self.env_kernel not in {"xla", "cuda"}:
+            raise ValueError("search.binned_thompson.env_kernel must be xla or cuda")
 
 
 @dataclass
@@ -604,7 +635,9 @@ class TrainingConfig:
     lr_decay_factor: float = 1.0
     grad_clip_norm: float | None = None
     muon_weight_decay: float = 0.0
+    muon_lr_multiplier: float | None = None
     symmetry_rot180: bool = False
+    symmetry_d4: bool = False
     symmetry_epochs: int = 1
     lazy_minibatches: bool = False
     last_step_diagnostics_only: bool = False
@@ -617,6 +650,7 @@ class TrainingConfig:
         _require_ge("training.batch_size", self.batch_size, 1)
         _require_ge("training.max_updates_per_iter", self.max_updates_per_iter, 1)
         _require_gt("training.learning_rate", self.learning_rate, 0.0)
+        _require_gt("training.muon_lr_multiplier", self.muon_lr_multiplier, 0.0)
         _require_ge("training.lr_decay_after_iters", self.lr_decay_after_iters, 1)
         _require_gt("training.lr_decay_factor", self.lr_decay_factor, 0.0)
         _require_gt("training.grad_clip_norm", self.grad_clip_norm, 0.0)
@@ -629,6 +663,7 @@ class EvalConfig:
     interval: int = 5
     batch_size: int = 16
     stratified_hex: bool = False
+    stratified_eval: bool = False
     player_search: SearchConfig = field(default_factory=SearchConfig)
     baseline_search: SearchConfig = field(default_factory=SearchConfig)
     player_action_commitment: ActionCommitmentConfig = field(
