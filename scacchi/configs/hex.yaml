@@ -8,15 +8,17 @@ env:
   num_outcomes: 2
 
 model:
-  num_channels: 128
-  num_layers: 6
   network: aznet_dirichlet
-  compute_dtype: bfloat16
-  resnet_v2: true
-  dirichlet_head_parameterization: log_concentration
-  dirichlet_initial_concentration: 3.1
-  legacy_dirichlet_head_init: false
-  rezero_kernel_init: variance_scaling
+  aznet_dirichlet:
+    channels: 128
+    blocks: 6
+    resnet_v2: true
+    compute_dtype: bfloat16
+    fp8_training: false
+    dirichlet_head:
+      parameterization: log_concentration
+      concentration_floor: null
+      initial_concentration: 3.1
 
 selfplay:
   batch_size: 4096
@@ -49,17 +51,24 @@ training:
   lr_decay_after_iters: null
   lr_decay_factor: 1.0
   grad_clip_norm: 1.0
+  # full: every update computes the whole loss and its diagnostics. fast: binned models on one
+  # device, diagnostics on the last update only (TrainingLoop in scacchi/types.py).
+  loop: full
+  # true applies the game's own board symmetry (the 180-degree rotation on Hex, the eight
+  # symmetries of the board on Go) and needs loop: fast.
+  symmetry: false
+  symmetry_epochs: 1
   losses:
     policy_weight: 1.0
     value_dir_kl_weight: 1.0
     q_dir_kl_weight: 1.0
-    value_outcome_weight: 1.0
-    q_outcome_weight: 0.2
+    value_outcome_weight: 0.0
+    q_outcome_weight: 0.0
     q_supervision:
       action_set: positive_search_evidence_or_solved
       reduction: mean_over_selected_state_action_pairs
     dirichlet_loss_mode: full
-    loss_mask_mode: value
+    loss_mask_mode: search
     terminal_edge_targets: true
     terminal_parent_targets: true
     policy_target_mode: search
@@ -101,6 +110,7 @@ eval:
 
 logging:
   interval: 1
+  jsonl_path: null
   wandb:
     enabled: true
     project: scacchi-az

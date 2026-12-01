@@ -1,0 +1,432 @@
+{
+  "device": "GeForce RTX 5090",
+  "tokens": 82944,
+  "operation_count": "2 * M * N * K signed integer ops",
+  "signed_register_peak_tops": 1010.3,
+  "gate_shape_mkn": [
+    82944,
+    192,
+    1024
+  ],
+  "native_forward_dx_sass": "IMMA.16832.S8.S8",
+  "dw_optimized_hlo": "__triton_nested_gemm_fusion, s8 x s8 -> s32; s32 -> f32 fused into GEMM",
+  "ncu_gate": {
+    "dW": {
+      "dram__bytes.sum": 142482688,
+      "dram__throughput.avg.pct_of_peak_sustained_elapsed": 68.25,
+      "gpu__time_duration.sum": 118336,
+      "lts__t_bytes.sum": 454223936,
+      "sm__ops_path_tensor_op_imma_src_int8_sparsity_off.sum": 32614907904
+    },
+    "dX": {
+      "dram__bytes.sum": 114145792,
+      "dram__throughput.avg.pct_of_peak_sustained_elapsed": 61.53,
+      "gpu__time_duration.sum": 105152,
+      "lts__t_bytes.sum": 415678944,
+      "sm__ops_path_tensor_op_imma_src_int8_sparsity_off.sum": 32614907904
+    },
+    "forward": {
+      "dram__bytes.sum": 167442176,
+      "dram__throughput.avg.pct_of_peak_sustained_elapsed": 61.86,
+      "gpu__time_duration.sum": 153408,
+      "lts__t_bytes.sum": 559873824,
+      "sm__ops_path_tensor_op_imma_src_int8_sparsity_off.sum": 32614907904
+    }
+  },
+  "nsys_baseline_per_kernel_us": {
+    "void <unnamed>::pack_int8_dw<__nv_bfloat16>(const T1 *, const float *, const unsigned int *, int, int, int, signed char *, float *) grid_x=32": 215.92,
+    "void <unnamed>::pack_int8_rows<__nv_bfloat16, (bool)1>(const T1 *, const float *, const unsigned int *, int, int, signed char *, float *) grid_x=10368": 156.15,
+    "void scacchi_inkling::inkling_gemm_kernel<(bool)1, (bool)0, (int)64, (bool)0>(const void *, const float *, const void *, const float *, void *, float *, int, int, int, int, int, int, const int *) grid_x=10368": 128.98,
+    "gemm_fusion_dot_general_1 grid_x=1944": 101.42,
+    "void scacchi_inkling::inkling_gemm_kernel<(bool)1, (bool)0, (int)64, (bool)0>(const void *, const float *, const void *, const float *, void *, float *, int, int, int, int, int, int, const int *) grid_x=1944": 96.2,
+    "void <unnamed>::pack_int8_rows<__nv_bfloat16, (bool)0>(const T1 *, const float *, const unsigned int *, int, int, signed char *, float *) grid_x=10368": 31.74,
+    "input_reduce_fusion grid_x=3072": 30.46,
+    "wrapped_transpose_1 grid_x=16": 2.16,
+    "wrapped_transpose grid_x=768": 1.8,
+    "void <unnamed>::pack_int8_rows<float, (bool)0>(const T1 *, const float *, const unsigned int *, int, int, signed char *, float *) grid_x=128": 1.67,
+    "loop_slice_fusion grid_x=1": 1.24,
+    "loop_broadcast_fusion grid_x=2": 0.64
+  },
+  "dual_pack_ab": {
+    "methods": "Alternating medians in ms, 20 interleaved repetitions, including dispatch and synchronization. Both INT8 matrices and their scales were bitwise equal.",
+    "shapes_mkn": {
+      "82944,192,1024": {
+        "gradient_pack": {
+          "separate_ms": 0.4586,
+          "dual_ms": 0.38319,
+          "dual_wins_of_20": 20
+        },
+        "forward_and_backward": {
+          "separate_ms": 0.82383,
+          "dual_ms": 0.76196,
+          "dual_wins_of_20": 19
+        }
+      },
+      "82944,192,576": {
+        "gradient_pack": {
+          "separate_ms": 0.27805,
+          "dual_ms": 0.21804,
+          "dual_wins_of_20": 18
+        },
+        "forward_and_backward": {
+          "separate_ms": 0.50218,
+          "dual_ms": 0.46524,
+          "dual_wins_of_20": 18
+        }
+      },
+      "82944,512,192": {
+        "gradient_pack": {
+          "separate_ms": 0.09776,
+          "dual_ms": 0.07553,
+          "dual_wins_of_20": 20
+        },
+        "forward_and_backward": {
+          "separate_ms": 0.37879,
+          "dual_ms": 0.34479,
+          "dual_wins_of_20": 20
+        }
+      },
+      "1053,192,1024": {
+        "gradient_pack": {
+          "separate_ms": 0.06239,
+          "dual_ms": 0.05231,
+          "dual_wins_of_20": 20
+        },
+        "forward_and_backward": {
+          "separate_ms": 0.09001,
+          "dual_ms": 0.08173,
+          "dual_wins_of_20": 19
+        }
+      }
+    }
+  },
+  "direct_cublaslt": {
+    "shapes_mkn": {
+      "82944,192,1024": {
+        "fwd_us": {
+          "native": 170.55,
+          "vendor": 594.02
+        },
+        "dx_us": {
+          "native": 134.29,
+          "vendor": 146.27
+        },
+        "dw_us": {
+          "native": 152.04,
+          "vendor": 159.44,
+          "vendorTN": 264.93
+        },
+        "whole_us": {
+          "('native', 'native', 'native')": 757.48,
+          "('vendor', 'vendor', 'vendor')": 1215.28
+        }
+      },
+      "82944,192,576": {
+        "fwd_us": {
+          "native": 125.06,
+          "vendor": 364.67
+        },
+        "dx_us": {
+          "native": 96.34,
+          "vendor": 130.25
+        },
+        "dw_us": {
+          "native": 120.4,
+          "vendor": 101.7,
+          "vendorTN": 143.26
+        },
+        "whole_us": {
+          "('native', 'native', 'native')": 465.57,
+          "('vendor', 'vendor', 'vendor')": 744.61,
+          "('native', 'native', 'vendor')": 453.93
+        }
+      },
+      "82944,512,192": {
+        "fwd_us": {
+          "native": 98.76,
+          "vendor": 124.77
+        },
+        "dx_us": {
+          "native": 111.81,
+          "vendor": 324.64
+        },
+        "dw_us": {
+          "native": 103.34,
+          "vendor": 92.52,
+          "vendorTN": 128.43
+        },
+        "whole_us": {
+          "('native', 'native', 'native')": 349.94,
+          "('vendor', 'vendor', 'vendor')": 583.85,
+          "('native', 'native', 'vendor')": 365.39
+        }
+      },
+      "82944,192,192": {
+        "fwd_us": {
+          "native": 63.08,
+          "vendor": 98.14
+        },
+        "dx_us": {
+          "native": 64.77,
+          "vendor": 97.02
+        },
+        "dw_us": {
+          "native": 57.52,
+          "vendor": 54.99,
+          "vendorTN": 63.9
+        },
+        "whole_us": {
+          "('native', 'native', 'native')": 222.59,
+          "('vendor', 'vendor', 'vendor')": 274.6,
+          "('native', 'native', 'vendor')": 214.09
+        }
+      }
+    },
+    "tuned_ops": [
+      {
+        "batch": 1,
+        "m": 82944,
+        "n": 1024,
+        "k": 192,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 21,
+        "workspace": 0,
+        "tuned_us": 230.9
+      },
+      {
+        "batch": 1,
+        "m": 82944,
+        "n": 192,
+        "k": 1024,
+        "dw": 0,
+        "algorithms": 7,
+        "algo": 21,
+        "tile": 24,
+        "workspace": 0,
+        "tuned_us": 87.3
+      },
+      {
+        "batch": 81,
+        "m": 192,
+        "n": 1024,
+        "k": 1024,
+        "dw": 1,
+        "algorithms": 1,
+        "algo": 67,
+        "tile": 458,
+        "workspace": 0,
+        "tuned_us": 102.1
+      },
+      {
+        "batch": 81,
+        "m": 192,
+        "n": 1024,
+        "k": 1024,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 403,
+        "workspace": 0,
+        "tuned_us": 97.3
+      },
+      {
+        "batch": 1,
+        "m": 82944,
+        "n": 576,
+        "k": 192,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 117,
+        "workspace": 0,
+        "tuned_us": 140.8
+      },
+      {
+        "batch": 1,
+        "m": 82944,
+        "n": 192,
+        "k": 576,
+        "dw": 0,
+        "algorithms": 7,
+        "algo": 67,
+        "tile": 414,
+        "workspace": 0,
+        "tuned_us": 62.0
+      },
+      {
+        "batch": 81,
+        "m": 192,
+        "n": 576,
+        "k": 1024,
+        "dw": 1,
+        "algorithms": 5,
+        "algo": 67,
+        "tile": 194,
+        "workspace": 0,
+        "tuned_us": 41.0
+      },
+      {
+        "batch": 81,
+        "m": 192,
+        "n": 576,
+        "k": 1024,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 194,
+        "workspace": 0,
+        "tuned_us": 35.8
+      },
+      {
+        "batch": 1,
+        "m": 82944,
+        "n": 192,
+        "k": 512,
+        "dw": 0,
+        "algorithms": 7,
+        "algo": 67,
+        "tile": 151,
+        "workspace": 0,
+        "tuned_us": 50.7
+      },
+      {
+        "batch": 1,
+        "m": 82944,
+        "n": 512,
+        "k": 192,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 24,
+        "workspace": 0,
+        "tuned_us": 123.9
+      },
+      {
+        "batch": 81,
+        "m": 512,
+        "n": 192,
+        "k": 1024,
+        "dw": 1,
+        "algorithms": 5,
+        "algo": 67,
+        "tile": 221,
+        "workspace": 0,
+        "tuned_us": 37.4
+      },
+      {
+        "batch": 81,
+        "m": 512,
+        "n": 192,
+        "k": 1024,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 221,
+        "workspace": 0,
+        "tuned_us": 33.3
+      },
+      {
+        "batch": 1,
+        "m": 82944,
+        "n": 192,
+        "k": 192,
+        "dw": 0,
+        "algorithms": 7,
+        "algo": 67,
+        "tile": 151,
+        "workspace": 0,
+        "tuned_us": 29.7
+      },
+      {
+        "batch": 81,
+        "m": 192,
+        "n": 192,
+        "k": 1024,
+        "dw": 1,
+        "algorithms": 2,
+        "algo": 67,
+        "tile": 458,
+        "workspace": 0,
+        "tuned_us": 16.1
+      },
+      {
+        "batch": 81,
+        "m": 192,
+        "n": 192,
+        "k": 1024,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 151,
+        "workspace": 0,
+        "tuned_us": 12.5
+      }
+    ],
+    "methods": "12 interleaved synchronized repetitions; workspace limit 32 MiB. Autotune each available heuristic with one warmup and four CUDA-event-timed GEMMs. The production baseline uses the same INT8 inputs; signed integer accumulator is scaled to BF16 for forward/dX and reduced in FP32 for dW. Standalone dW vendorTN includes two transposes. Command buffers off during autotuning."
+  },
+  "graph_compatible_zero_workspace_control": {
+    "shapes_mkn": {
+      "82944,192,576": {
+        "whole_us": {
+          "('native', 'native', 'native')": 461.15,
+          "('native', 'native', 'vendor')": 448.11
+        }
+      },
+      "82944,192,192": {
+        "whole_us": {
+          "('native', 'native', 'native')": 197.82,
+          "('native', 'native', 'vendor')": 207.15
+        }
+      }
+    },
+    "tuned_ops": [
+      {
+        "batch": 1,
+        "m": 4096,
+        "n": 4096,
+        "k": 4096,
+        "dw": 0,
+        "algorithms": 8,
+        "algo": 67,
+        "tile": 30,
+        "workspace": 0,
+        "tuned_us": 166.9
+      },
+      {
+        "batch": 1,
+        "m": 8192,
+        "n": 4096,
+        "k": 4096,
+        "dw": 0,
+        "algorithms": 9,
+        "algo": 21,
+        "tile": 20,
+        "workspace": 0,
+        "tuned_us": 339.5
+      }
+    ],
+    "methods": "40 interleaved complete-projection repetitions with all dynamic packing, epilogues and backward reduction. Vendor dW alone uses preselected graph-compatible zero-workspace cuBLASLt. Large GEMM calibration reports pure prepacked CUDA-event time, no packing or float conversion."
+  },
+  "calibration": {
+    "4096x4096x4096": {
+      "gpu_us": 166.9,
+      "tops": 823.4808476452966
+    },
+    "8192x4096x4096": {
+      "gpu_us": 339.5,
+      "tops": 809.655101455081
+    }
+  },
+  "reproduction": {
+    "directory": "raw_signed_projection",
+    "command": "bash outputs/profiles/go9_sm120/raw_signed_projection/run_cublaslt.sh",
+    "requirements": "Activate the project Python environment with JAX CUDA 13, nvcc, cuBLASLt development headers, and an SM120 GPU. The wrapper locates CUDA through the repository native builder. It builds scratch shims in a temporary directory then runs the same shape sweeps. Set PYTHON to the project interpreter if it is not on PATH.",
+    "captured_logs": [
+      "raw_signed_projection/vendor-time.log",
+      "raw_signed_projection/vendor0-time.log",
+      "raw_signed_projection/gate_1_ncu.csv"
+    ]
+  }
+}

@@ -37,9 +37,9 @@ def test_numbered_hex_configs_accept_plain_gumbel_overlay(board_size: int):
     # Keep the current Dirichlet-Thompson experiment's control variables.
     assert config.run == dirichlet_config.run
     assert config.env == dirichlet_config.env
-    assert config.model.num_channels == dirichlet_config.model.num_channels
-    assert config.model.num_layers == dirichlet_config.model.num_layers
-    assert config.model.compute_dtype == dirichlet_config.model.compute_dtype
+    assert config.model.aznet.channels == dirichlet_config.model.aznet_dirichlet.channels
+    assert config.model.aznet.blocks == dirichlet_config.model.aznet_dirichlet.blocks
+    assert config.model.aznet.compute_dtype == dirichlet_config.model.aznet_dirichlet.compute_dtype
     assert config.selfplay.batch_size == dirichlet_config.selfplay.batch_size
     assert config.selfplay.max_num_steps == dirichlet_config.selfplay.max_num_steps
     assert config.training.batch_size == dirichlet_config.training.batch_size

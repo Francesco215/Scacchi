@@ -1,0 +1,42 @@
+# Hex 10 with the fast binned recipe of PR #42 (subtree reuse, GPU cache, Q=9 fast
+# backup, INT8 search net, FP8 training, rot180 symmetry, stratified eval).
+# Usage: python -m scacchi.train --config-name hex10_fast
+
+defaults:
+  - hex10
+  - algorithm: binned
+  - _self_
+
+model:
+  aznet_binned:
+    fp8_training: true
+
+selfplay:
+  batch_size: 2048
+  max_num_steps: 16
+  persistent_envs: true
+  search:
+    binned_thompson:
+      network_kernel: int8
+      kind: fast
+      fast:
+        subtree_reuse: true
+        position_cache: true
+        early_stop_prob: 0.96
+        min_stop_nodes: 10
+
+training:
+  batch_size: 1024
+  loop: fast
+  symmetry: true
+  symmetry_epochs: 2
+
+eval:
+  interval: 10
+  batch_size: 512
+
+checkpointing:
+  directory: checkpoints/fast_hex10_binned_seed0
+
+logging:
+  jsonl_path: outputs/fast_hex10/history.jsonl

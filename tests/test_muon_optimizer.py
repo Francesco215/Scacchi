@@ -7,33 +7,15 @@ import pytest
 
 from scacchi.network import AZDirichletNet, BoardlawDirichletNet
 from scacchi.pipeline import build_optimizer, _muon_weight_dimension_numbers
-from scacchi.types import Config, TrainingConfig
+from scacchi.types import AZDirichletNetConfig, BoardlawDirichletConfig, Config, DirichletHeadConfig, TrainingConfig
 
 
 def _az_model() -> AZDirichletNet:
-    return AZDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=2,
-        num_channels=8,
-        num_blocks=2,
-        dtype=jnp.float32,
-        dirichlet_initial_concentration=3.1,
-        rngs=nnx.Rngs(0),
-    )
+    return AZDirichletNet(AZDirichletNetConfig(channels=8, blocks=2, compute_dtype="float32", dirichlet_head=DirichletHeadConfig(initial_concentration=3.1)), 10, (3, 3, 4), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
 
 
 def _boardlaw_model() -> BoardlawDirichletNet:
-    return BoardlawDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=2,
-        width=8,
-        depth=2,
-        dtype=jnp.float32,
-        dirichlet_initial_concentration=3.1,
-        rngs=nnx.Rngs(0),
-    )
+    return BoardlawDirichletNet(BoardlawDirichletConfig(channels=8, blocks=2, compute_dtype="float32", dirichlet_head=DirichletHeadConfig(initial_concentration=3.1)), 10, (3, 3, 4), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
 
 
 @pytest.mark.parametrize(

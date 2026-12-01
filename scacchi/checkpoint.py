@@ -102,7 +102,8 @@ def resolve_checkpoint_directory(config: Config, root: Path) -> Path:
     if config.checkpointing.directory is not None:
         return (root / config.checkpointing.directory).resolve()
     board_size = "none" if config.env.board_size is None else str(config.env.board_size)
-    run_name = f"{config.env.id}_bs{board_size}_{config.model.network}_c{config.model.num_channels}_l{config.model.num_layers}_seed{config.run.seed}"
+    network = config.model.active()
+    run_name = f"{config.env.id}_bs{board_size}_{config.model.network}_c{network.channels}_l{network.blocks}_seed{config.run.seed}"
     return (root / "checkpoints" / run_name).resolve()
 
 
@@ -148,198 +149,8 @@ def _rng_key_from_checkpoint_value(value: Any, template: jax.Array) -> jax.Array
 
 
 def _load_checkpoint_config(raw: dict[str, Any]) -> Config:
-    """Load current or pre-nested-schema checkpoint metadata.
-
-    The solved Hex baselines were produced before runtime configuration was
-    split into nested sections.  Keep that compatibility local to checkpoint
-    loading so flat user configs remain an error.
-    """
-    if "model" in raw or "env" in raw or "run" in raw:
-        # Checkpoints written by the reset-per-block API stored a per-block
-        # simulation count and a block count.  The replacement search owns one
-        # persistent tree, so migrate that historical product at this I/O
-        # boundary instead of retaining ``num_blocks`` in the public config.
-        migrated = copy.deepcopy(raw)
-        model_config = migrated.get("model")
-        if isinstance(model_config, dict):
-            network = str(model_config.get("network", ""))
-            if network.endswith("_dirichlet"):
-                model_config.setdefault(
-                    "dirichlet_head_parameterization",
-                    "legacy",
-                )
-
-        def migrate_search(search: Any) -> None:
-            if not isinstance(search, dict):
-                return
-            settings = search.get("dirichlet_thompson")
-            if isinstance(settings, dict):
-                blocks = settings.pop("num_blocks", None)
-                if blocks is not None:
-                    settings["num_simulations"] = int(
-                        settings.get("num_simulations", 32)
-                    ) * int(blocks)
-                # Native categorical search has one prior-mixing kappa.  Old
-                # leaf/terminal constants never represented this quantity;
-                # the implementation used the app.js default of four.
-                settings.pop("constants", None)
-                settings.pop("categorical_draw_rule", None)
-
-                root_samples = settings.pop(
-                    "policy_samples",
-                    32,
-                )
-                root_chunk_size = settings.pop(
-                    "policy_sample_chunk_size",
-                    32,
-                )
-
-                posterior_update = settings.get("posterior_update")
-                posterior_update_kind = (
-                    posterior_update.get("kind")
-                    if isinstance(posterior_update, dict)
-                    else None
-                )
-                current_posterior_update = (
-                    isinstance(posterior_update, dict)
-                    and posterior_update_kind in {"monte_carlo", "numerical"}
-                    and isinstance(
-                        posterior_update.get(posterior_update_kind),
-                        dict,
-                    )
-                )
-                if not current_posterior_update:
-                    flat_update = (
-                        posterior_update
-                        if isinstance(posterior_update, dict)
-                        else {}
-                    )
-                    kappa = settings.pop(
-                        "kappa",
-                        flat_update.pop("kappa", 4.0),
-                    )
-                    policy_samples = settings.pop(
-                        "posterior_policy_samples",
-                        flat_update.pop("policy_samples", None),
-                    )
-                    if policy_samples is None:
-                        policy_samples = max(
-                            1,
-                            int(root_samples),
-                        )
-                    chunk_size = flat_update.pop(
-                        "policy_sample_chunk_size",
-                        root_chunk_size,
-                    )
-                    estimator = settings.pop(
-                        "posterior_policy_estimator",
-                        flat_update.pop("estimator", "winner_mc"),
-                    )
-                    numerical: dict[str, Any] = {
-                        "kappa": kappa,
-                        "fallback_policy_samples": policy_samples,
-                        "fallback_policy_sample_chunk_size": chunk_size,
-                    }
-                    for old_name, new_name in (
-                        ("prefix_cdf_half_width", "half_width"),
-                        ("prefix_cdf_tail_scale", "tail_scale"),
-                        ("prefix_cdf_min_half_range", "min_half_range"),
-                        ("prefix_cdf_max_half_range", "max_half_range"),
-                    ):
-                        value = settings.pop(
-                            old_name,
-                            flat_update.pop(old_name, None),
-                        )
-                        if value is not None:
-                            numerical[new_name] = value
-                    settings["posterior_update"] = {
-                        "kind": (
-                            "numerical"
-                            if estimator == "prefix_cdf"
-                            else "monte_carlo"
-                        ),
-                        "monte_carlo": {
-                            "kappa": kappa,
-                            "policy_samples": policy_samples,
-                            "policy_sample_chunk_size": chunk_size,
-                        },
-                        "numerical": numerical,
-                    }
-            gumbel = search.get("gumbel")
-            if isinstance(gumbel, dict):
-                for stale in (
-                    "constants",
-                    "policy_sample_chunk_size",
-                    "completed_q_value_scale",
-                    "completed_q_rescale_values",
-                ):
-                    gumbel.pop(stale, None)
-
-        migrate_search(migrated.get("search"))
-        selfplay = migrated.get("selfplay")
-        if isinstance(selfplay, dict):
-            migrate_search(selfplay.get("search"))
-        eval_config = migrated.get("eval")
-        if isinstance(eval_config, dict):
-            migrate_search(eval_config.get("player_search"))
-            migrate_search(eval_config.get("baseline_search"))
-        return load_config(OmegaConf.create(migrated))
-
-    legacy_sections: dict[str, dict[str, Any]] = {
-        "run": {
-            "seed": raw.get("seed", 0),
-            "max_num_iters": raw.get("max_num_iters", 400),
-        },
-        "env": {
-            "id": raw.get("env_id", "go_9x9"),
-            "board_size": raw.get("board_size"),
-        },
-        "model": {
-            "network": raw.get("network", "aznet"),
-            "num_channels": raw.get("num_channels", 128),
-            "num_layers": raw.get("num_layers", 6),
-            "resnet_v2": raw.get("resnet_v2", True),
-        },
-        "selfplay": {
-            "batch_size": raw.get("selfplay_batch_size", 1024),
-            "max_num_steps": raw.get("max_num_steps", 256),
-            "search": {
-                "kind": "gumbel",
-                "gumbel": {
-                    "num_simulations": raw.get("num_simulations", 32),
-                },
-            },
-        },
-        "training": {
-            "batch_size": raw.get("training_batch_size", 4096),
-            "learning_rate": raw.get("learning_rate", 0.001),
-        },
-        "eval": {
-            "interval": raw.get("eval_interval", 5),
-            "batch_size": raw.get("eval_batch_size", 16),
-        },
-        "logging": {
-            "interval": raw.get("log_interval", 1),
-            "wandb": {
-                "enabled": raw.get("wandb_enabled", True),
-                "project": raw.get("wandb_project", "scacchi-az"),
-            },
-        },
-        "checkpointing": {
-            "max_to_keep": raw.get("ckpt_max_to_keep", 3),
-            "save_interval_steps": raw.get("ckpt_save_interval_steps", 50),
-        },
-    }
-    if str(legacy_sections["model"]["network"]).endswith("_dirichlet"):
-        legacy_sections["model"]["dirichlet_head_parameterization"] = "legacy"
-    legacy_q_losses = {
-        name: raw[name]
-        for name in ("q_loss_weight_mode", "q_dir_kl_reduction")
-        if name in raw
-    }
-    if legacy_q_losses:
-        legacy_sections["training"]["losses"] = legacy_q_losses
-    return load_config(OmegaConf.create(legacy_sections))
+    """Parse the configuration stored with a checkpoint. It has to be in the current schema: nothing is translated."""
+    return load_config(OmegaConf.create(raw))
 
 
 def maybe_save(
@@ -414,19 +225,10 @@ def restore(
         ),
     )
     meta = restored["meta"]
-    checkpoint_config = _load_checkpoint_config(meta["config"])
-    checkpoint_parameterization = str(
-        checkpoint_config.model.dirichlet_head_parameterization
-    )
-    model_parameterization = getattr(
-        model,
-        "dirichlet_head_parameterization",
-        None,
-    )
-    if (
-        model_parameterization is not None
-        and str(model_parameterization) != checkpoint_parameterization
-    ):
+    checkpoint_head = _load_checkpoint_config(meta["config"]).model.dirichlet_head()
+    checkpoint_parameterization = None if checkpoint_head is None else str(checkpoint_head.parameterization)
+    model_parameterization = getattr(model, "dirichlet_head_parameterization", None)
+    if checkpoint_parameterization is not None and model_parameterization is not None and str(model_parameterization) != checkpoint_parameterization:
         raise ValueError(
             "refusing to restore a Dirichlet checkpoint with concentration "
             f"parameterization {checkpoint_parameterization!r} into a model "
@@ -440,12 +242,36 @@ def restore(
     return step + 1, rng_key, float(meta["hours"]), int(meta["frames"])
 
 
+def _network_fields(raw: dict[str, Any]) -> dict[str, Any]:
+    """The part of a stored run config that ``build_model`` reads.
+
+    A checkpoint stores the whole config of the run that wrote it, but its network depends only on the
+    model section, the environment and ``training.regularization``. The loss and the search of that run
+    say nothing about the network, and later code may refuse them, so they are left at their defaults.
+    The search kind stays because ``Config`` ties a binned or Dirichlet network to its kind of search.
+    """
+    kept = {section: copy.deepcopy(raw[section]) for section in ("model", "env") if section in raw}
+    regularization = (raw.get("training") or {}).get("regularization")
+    if regularization is not None:
+        kept["training"] = {"regularization": copy.deepcopy(regularization)}
+    for section, search in (("selfplay", "search"), ("eval", "player_search")):
+        kind = ((raw.get(section) or {}).get(search) or {}).get("kind")
+        if kind is not None:
+            kept[section] = {search: {"kind": kind}}
+    return kept
+
+
 def from_pretrained(
     checkpoint_path: str,
     env: pgx.Env,
     rngs: nnx.Rngs | None = None,
 ) -> nnx.Module:
-    """Load a model from a checkpoint directory (no optimizer required)."""
+    """Load a model from a checkpoint directory (no optimizer required).
+
+    Only the network is rebuilt, from the fields of the stored config that describe it, so a run whose
+    loss or search settings are no longer accepted can still be loaded, for example as an opponent.
+    Resuming a run goes through ``restore`` and still validates the whole stored config.
+    """
     _suppress_orbax_logs()
     if rngs is None:
         rngs = nnx.Rngs(0)
@@ -460,7 +286,7 @@ def from_pretrained(
         meta_restored = manager.restore(
             step, args=ocp.args.Composite(meta=ocp.args.JsonRestore())
         )
-        config = _load_checkpoint_config(meta_restored["meta"]["config"])
+        config = _load_checkpoint_config(_network_fields(meta_restored["meta"]["config"]))
         model = build_model(
             config,
             num_actions=env.num_actions,

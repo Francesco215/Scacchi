@@ -10,7 +10,7 @@ from scacchi.loss import (
     CONCENTRATION_HISTOGRAM_NUM_BINS,
     CONCENTRATION_HISTOGRAM_SERIES,
     Sample,
-    _compute_dirichlet_losses,
+    all_losses,
     _masked_concentration_histogram_counts,
     _zero_train_metrics_like,
 )
@@ -125,7 +125,7 @@ def test_dirichlet_histograms_compare_prior_and_posterior_on_same_masks():
         ),
     )
 
-    _, metrics = _compute_dirichlet_losses(
+    _, metrics = all_losses(
         jnp.zeros((3, 2)),
         alpha_v,
         alpha_q,

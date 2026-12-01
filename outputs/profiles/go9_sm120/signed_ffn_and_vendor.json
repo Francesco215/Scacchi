@@ -1,0 +1,301 @@
+{
+  "batch_boards": 1024,
+  "tokens": 82944,
+  "phase_inputs": "matching seeded tensors on GeForce RTX 5090; full signed INT8 forward and backward",
+  "signed_swiglu_ab": {
+    "f": {
+      "unfused_ms": [
+        0.42722369835246354,
+        0.4445970000233501,
+        0.44420120248105377
+      ],
+      "fused_ms": [
+        0.3625821991590783,
+        0.3605374018661678,
+        0.3605684993090108
+      ],
+      "median_speedup": 1.2319467821851207
+    },
+    "fb": {
+      "unfused_ms": [
+        1.6471555980388075,
+        1.6439365019323304,
+        1.606716201058589
+      ],
+      "fused_ms": [
+        1.4418902021134272,
+        1.547591100097634,
+        1.444139500381425
+      ],
+      "median_speedup": 1.138350208894733
+    }
+  },
+  "full_shape_gradient_parity": {
+    "tokens": 82944,
+    "fields": [
+      "forward",
+      "dX",
+      "dW_gate_up",
+      "dW_down"
+    ],
+    "shapes": [
+      [
+        1024,
+        81,
+        192
+      ],
+      [
+        1024,
+        81,
+        192
+      ],
+      [
+        192,
+        1024
+      ],
+      [
+        512,
+        192
+      ]
+    ],
+    "differing_elements": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "packed_edge_fidelity": "Every finite BF16 gate encoding and all-zero rows: output bytes and forward scales identical. Signed end-to-end projection and VJP tests passed.",
+  "vendor_versions": {
+    "torch": "2.11.0+cu130",
+    "triton": "3.6.0",
+    "vllm": "0.22.1"
+  },
+  "vendor_sweep": [
+    {
+      "name": "gate_up",
+      "rows": 82944,
+      "in": 192,
+      "out": 1024,
+      "native_ms": 0.13178880214691163,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.14110560417175294,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.1329792022705078,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.1471184015274048,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.13256959915161132,
+        "mismatched_elements": 0
+      }
+    },
+    {
+      "name": "gate_up_dx",
+      "rows": 82944,
+      "in": 1024,
+      "out": 192,
+      "native_ms": 0.08694559931755066,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.08411039710044861,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.08510879874229431,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.09168000221252441,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.07763360142707824,
+        "mismatched_elements": 0
+      }
+    },
+    {
+      "name": "down",
+      "rows": 82944,
+      "in": 512,
+      "out": 192,
+      "native_ms": 0.03874079883098602,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.04893440008163452,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.03797279894351959,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.04978399872779846,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.04118239879608154,
+        "mismatched_elements": 0
+      }
+    },
+    {
+      "name": "down_dx",
+      "rows": 82944,
+      "in": 192,
+      "out": 512,
+      "native_ms": 0.05978239774703979,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.07959679961204529,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.05918560028076172,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.05932319760322571,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.05782719850540161,
+        "mismatched_elements": 0
+      }
+    },
+    {
+      "name": "qkv",
+      "rows": 82944,
+      "in": 192,
+      "out": 576,
+      "native_ms": 0.07625439763069153,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.09207519888877869,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.07645599842071533,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.07785599827766418,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.09059039950370788,
+        "mismatched_elements": 0
+      }
+    },
+    {
+      "name": "qkv_dx",
+      "rows": 82944,
+      "in": 576,
+      "out": 192,
+      "native_ms": 0.044763201475143434,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.0674448013305664,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.04433760046958923,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.057304000854492186,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.04700640141963959,
+        "mismatched_elements": 0
+      }
+    },
+    {
+      "name": "o",
+      "rows": 82944,
+      "in": 192,
+      "out": 192,
+      "native_ms": 0.02414879947900772,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.03829439878463745,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.01974560022354126,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.024558399617671967,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.020769600570201874,
+        "mismatched_elements": 0
+      }
+    },
+    {
+      "name": "o_dx",
+      "rows": 82944,
+      "in": 192,
+      "out": 192,
+      "native_ms": 0.021588799357414246,
+      "native_vs_cpu_reference_mismatches_64_rows": 0,
+      "vllm_cutlass": {
+        "unsupported": "dispatch_scaled_mm, /workspace/csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_helper.hpp:34, Int8 not supported on SM120. Use FP8 quantization instead, or run on older arch (SM < 100)."
+      },
+      "vllm_triton_128x128x128": {
+        "ms": 0.03390559852123261,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x64x64": {
+        "ms": 0.020054399967193604,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_64x64x64": {
+        "ms": 0.02466080039739609,
+        "mismatched_elements": 0
+      },
+      "vllm_triton_128x128x64": {
+        "ms": 0.02056960016489029,
+        "mismatched_elements": 0
+      }
+    }
+  ],
+  "vendor_scope": "Exact fused signed INT8 x INT8 to int32, followed by per-token and per-output FP32 scales and BF16 output. dX uses weight-scaled cotangent input and unit output-channel scales. dW uses FP32 partials and a split-K reduction with chunk-dependent scales; a BF16-output GEMM cannot implement that reduction equivalently.",
+  "sources": [
+    "signed_swiglu_ab.log",
+    "signed_swiglu_tests.log",
+    "signed_swiglu_full_parity.log",
+    "vendor_signed_int8/run.log",
+    "vendor_signed_int8/bench.py",
+    "vendor_signed_int8/ours.cu"
+  ]
+}

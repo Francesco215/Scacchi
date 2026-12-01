@@ -13,7 +13,7 @@ from scacchi.dirichlet_mctx.native_targets import native_fields_from_beta
 from scacchi.loss import (
     Sample,
     _categorical_dispersion_loss,
-    _compute_dirichlet_losses,
+    all_losses,
     _compute_losses,
     _dirichlet_dispersion_loss,
     _dirichlet_mean_kl,
@@ -770,7 +770,7 @@ def test_direct_head_reports_no_concentration_floor_population():
     )
     config = _loss_config()
 
-    _, metrics = _compute_dirichlet_losses(
+    _, metrics = all_losses(
         jnp.zeros((3, 1)),
         alpha_v,
         alpha_q,
@@ -811,7 +811,7 @@ def test_mean_dirichlet_loss_mode_does_not_penalize_fixed_evidence_mass():
         dirichlet_loss_mode="mean",
     )
 
-    total, metrics = _compute_dirichlet_losses(
+    total, metrics = all_losses(
         logits,
         alpha_v,
         alpha_q,
@@ -869,7 +869,7 @@ def test_dirichlet_dispersion_losses_use_value_policy_and_q_evidence_masks():
         q_dir_kl_weight=1.0,
     )
 
-    _, metrics = _compute_dirichlet_losses(logits, alpha_v, alpha_q, data, config)
+    _, metrics = all_losses(logits, alpha_v, alpha_q, data, config)
 
     expected_q = _dirichlet_dispersion_loss(
         data.beta_Q_target[0, 2],
@@ -936,7 +936,7 @@ def test_dispersion_losses_retain_large_finite_terms_and_ignore_nonfinite_terms(
         data.beta_Q_target,
         alpha_q,
     )
-    _, metrics = _compute_dirichlet_losses(logits, alpha_v, alpha_q, data, config)
+    _, metrics = all_losses(logits, alpha_v, alpha_q, data, config)
 
     expected_value = jnp.mean(raw_value_kl[:2])
     expected_q = jnp.mean(raw_q_kl[jnp.isfinite(raw_q_kl)])
@@ -976,7 +976,7 @@ def test_terminal_edge_uses_native_categorical_loss_not_compatibility_alpha():
     alpha_q = jnp.asarray([[[[1.0, 1000.0, 1.0]]]])
 
     raw_q_kl = _dirichlet_dispersion_loss(data.beta_Q_target, alpha_q)
-    total_loss, metrics = _compute_dirichlet_losses(
+    total_loss, metrics = all_losses(
         logits,
         alpha_v,
         alpha_q,
@@ -984,7 +984,7 @@ def test_terminal_edge_uses_native_categorical_loss_not_compatibility_alpha():
         config,
     )
     alpha_q_grad = jax.grad(
-        lambda candidate: _compute_dirichlet_losses(
+        lambda candidate: all_losses(
             logits,
             alpha_v,
             candidate,
@@ -1032,7 +1032,7 @@ def test_policy_kl_hat_is_nll_minus_sampled_target_entropy():
         q_dir_kl_weight=0.0,
     )
 
-    _, metrics = _compute_dirichlet_losses(logits, alpha_v, alpha_q, data, config)
+    _, metrics = all_losses(logits, alpha_v, alpha_q, data, config)
 
     expected_entropy = -jnp.sum(data.policy_tgt[0] * jnp.log(data.policy_tgt[0]))
     assert jnp.allclose(metrics.policy_target_entropy, expected_entropy)
@@ -1080,9 +1080,9 @@ def test_native_categorical_targets_use_typed_dispersion_or_mean_loss(
         categorical_reference_concentration=16.0,
     )
 
-    _, metrics = _compute_dirichlet_losses(logits, alpha_v, alpha_q, data, config)
+    _, metrics = all_losses(logits, alpha_v, alpha_q, data, config)
     alpha_v_grad, alpha_q_grad = jax.grad(
-        lambda candidate_v, candidate_q: _compute_dirichlet_losses(
+        lambda candidate_v, candidate_q: all_losses(
             logits,
             candidate_v,
             candidate_q,
@@ -1166,7 +1166,7 @@ def test_large_categorical_dispersion_loss_is_not_discarded():
         jnp.asarray(2),
         16.0,
     )
-    _, metrics = _compute_dirichlet_losses(
+    _, metrics = all_losses(
         logits,
         alpha_v,
         alpha_q,
@@ -1212,7 +1212,7 @@ def test_invalid_categorical_target_outcome_is_not_clipped_to_a_class():
         categorical_reference_concentration=16.0,
     )
 
-    total_loss, metrics = _compute_dirichlet_losses(
+    total_loss, metrics = all_losses(
         jnp.zeros((1, 1)),
         jnp.ones((1, 3)),
         jnp.ones((1, 1, 3)),
@@ -1246,7 +1246,7 @@ def test_zero_weight_losses_cannot_poison_policy_objective_with_nan():
         q_outcome_weight=0.0,
     )
 
-    total_loss, metrics = _compute_dirichlet_losses(
+    total_loss, metrics = all_losses(
         jnp.zeros((1, 2)),
         jnp.full((1, 3), jnp.nan),
         jnp.full((1, 2, 3), jnp.nan),
@@ -1286,8 +1286,8 @@ def test_debug_outcome_losses_use_dirichlet_mean_nll_not_density():
         q_outcome_weight=0.0,
     )
 
-    _, metrics = _compute_dirichlet_losses(logits, alpha_v, alpha_q, data, config)
-    _, concentrated_metrics = _compute_dirichlet_losses(
+    _, metrics = all_losses(logits, alpha_v, alpha_q, data, config)
+    _, concentrated_metrics = all_losses(
         logits,
         concentrated_alpha_v,
         concentrated_alpha_q,

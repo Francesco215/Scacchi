@@ -1,0 +1,94 @@
+# @package _global_
+# Thompson tree search on binned beliefs with the weighted-sum backup.
+# Compose with a board recipe: --config-name hex6 +algorithm=binned
+model:
+  network: aznet_binned
+  aznet_binned:
+    channels: 128
+    blocks: 6
+    resnet_v2: true
+    compute_dtype: bfloat16
+    fp8_training: false
+    bins:
+      # Odd number of evenly spaced atoms on [0, 1], including 0, 0.5 and 1.
+      count: 9
+
+selfplay:
+  search:
+    kind: binned_thompson
+    binned_thompson:
+      num_simulations: 32
+      max_depth: 32
+      root_policy_support: search_evidence
+      policy_target_temperature: 1.0
+      # xla (flax), cuda (scacchi/native_binned/network.cu, same precision), or
+      # fp8 / int8 (same kernels, residual convolutions on 8-bit floats / integers;
+      # search only, training stays bf16; int8 is the closer and faster of the two).
+      network_kernel: xla
+      # Which search runs: graph, single_tree, tree, fused or fast (BinnedSearchKind in
+      # scacchi/types.py). Exactly one runs and only the block with the same name is read.
+      # What a search needs from the game and the machine is checked when it is built; an
+      # unmet need is an error, never a fallback to another search.
+      kind: graph
+      # JAX search that shares equal positions at the same ply within each board.
+      graph:
+        width: 1
+        merge_transpositions: true
+      # JAX search of one board per device, with `width` new leaves per network call.
+      single_tree:
+        width: 1
+        backup_kernel: xla
+      # JAX search with one tree per board. backup_kernel xla or cuda (the same result as one
+      # CUDA kernel). env_kernel cuda steps pgx Go up to 9x9 in one kernel, bit for bit as pgx.
+      tree:
+        backup_kernel: xla
+        env_kernel: xla
+      # The tree search with the whole step as one CUDA kernel per simulation (Hex only).
+      # cohorts 2 overlaps half the lanes' network with the other half's tree step.
+      fused:
+        cohorts: 1
+      # The Hex megakernel search (Hex only, packed native network). subtree_reuse and
+      # playout_cap_prob are self-play options.
+      fast:
+        subtree_reuse: true
+        position_cache: true
+        early_stop_prob: 0.96
+        early_stop_evpi: 0.0
+        min_stop_nodes: 10
+        playout_cap_prob: 1.0
+        fast_simulations: 8
+  action_commitment:
+    posterior_update: null
+
+eval:
+  player_search:
+    kind: binned_thompson
+    binned_thompson:
+      num_simulations: 32
+      max_depth: 32
+      root_policy_support: search_evidence
+      network_kernel: ${selfplay.search.binned_thompson.network_kernel}
+      # Evaluation runs the same kind of search as self-play, one position at a time. It takes
+      # the kernels and the stopping rule from self-play; the options that need self-play's
+      # state are fixed here.
+      kind: ${selfplay.search.binned_thompson.kind}
+      graph:
+        width: 1
+        merge_transpositions: true
+      single_tree:
+        width: ${selfplay.search.binned_thompson.single_tree.width}
+        backup_kernel: ${selfplay.search.binned_thompson.single_tree.backup_kernel}
+      tree:
+        backup_kernel: ${selfplay.search.binned_thompson.tree.backup_kernel}
+        env_kernel: ${selfplay.search.binned_thompson.tree.env_kernel}
+      fused:
+        cohorts: 1
+      fast:
+        subtree_reuse: false
+        position_cache: ${selfplay.search.binned_thompson.fast.position_cache}
+        early_stop_prob: ${selfplay.search.binned_thompson.fast.early_stop_prob}
+        early_stop_evpi: ${selfplay.search.binned_thompson.fast.early_stop_evpi}
+        min_stop_nodes: ${selfplay.search.binned_thompson.fast.min_stop_nodes}
+        playout_cap_prob: 1.0
+  player_action_commitment:
+    posterior_update: null

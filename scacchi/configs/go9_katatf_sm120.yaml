@@ -1,0 +1,22 @@
+# RTX 5090 recipe for the Go9 model used by rtvl2seo.
+defaults:
+  - go9_katatf
+  - _self_
+
+model:
+  aznet_kata_transformer:
+    training_kernel: int8
+
+selfplay:
+  search:
+    binned_thompson:
+      network_kernel: int8
+
+training:
+  learning_rate: 5e-5
+
+checkpointing:
+  directory: checkpoints/go9_katatf_sm120
+
+logging:
+  jsonl_path: outputs/go9_katatf_sm120/history.jsonl

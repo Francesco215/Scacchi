@@ -14,6 +14,9 @@ cd "$ROOT_DIR"
 BOARD_SIZES_VALUE="${BOARD_SIZES:-3 4 5 6 7 8 9 11}"
 read -r -a BOARD_SIZE_LIST <<< "$BOARD_SIZES_VALUE"
 
+# The network whose block is sized below. The numbered recipes build aznet_dirichlet;
+# set NETWORK to match when an override such as +algorithm=binned selects another one.
+NETWORK="${NETWORK:-aznet_dirichlet}"
 NUM_CHANNELS=128
 NUM_LAYERS=6
 RUN_TAG="${RUN_TAG:-uniform_c128_l6}"
@@ -45,8 +48,8 @@ for board_size in "${BOARD_SIZE_LIST[@]}"; do
     if uv run scacchi-train \
         --config-name "$config_name" \
         "$@" \
-        "model.num_channels=${NUM_CHANNELS}" \
-        "model.num_layers=${NUM_LAYERS}" \
+        "model.${NETWORK}.channels=${NUM_CHANNELS}" \
+        "model.${NETWORK}.blocks=${NUM_LAYERS}" \
         "checkpointing.max_to_keep=0" \
         "checkpointing.directory=${checkpoint_dir}" \
         2>&1 | tee "$log_path"; then

@@ -1,0 +1,66 @@
+# Hex 8 with flat KataGo Transformer (aznet_kata_transformer, 4L C=192 FFN=512 H=6 D=32)
+# + SMEM-resident INT8 + FP8-FlashAttention megakernel, the fast search (subtree reuse, 512K PositionCache,
+# EVPI stopping, Q=9 backup), batched Muon + weight decay, and rot180 symmetry.
+# Usage: python -m scacchi.train --config-name hex8_katatf_fast
+
+defaults:
+  - hex8
+  - algorithm: binned
+  - _self_
+
+run:
+  max_num_iters: 100
+
+model:
+  network: aznet_kata_transformer
+  aznet_kata_transformer:
+    channels: 192
+    blocks: 4
+    mid_channels: null
+    ffn_channels: 512
+    heads: 6
+    inner_blocks: 1
+    qk_norm: true
+    infer_chunk_size: 512
+    training_kernel: xla
+    compute_dtype: bfloat16
+    fp8_training: false
+    canonicalize_hex_color: true
+    bins:
+      count: 9
+
+selfplay:
+  batch_size: 2048
+  max_num_steps: 16
+  persistent_envs: true
+  search:
+    binned_thompson:
+      network_kernel: int8
+      kind: fast
+      fast:
+        subtree_reuse: true
+        position_cache: true
+        early_stop_prob: 0.96
+        early_stop_evpi: 0.005
+        min_stop_nodes: 10
+
+training:
+  batch_size: 1024
+  muon_weight_decay: 0.02
+  loop: fast
+  symmetry: true
+  symmetry_epochs: 2
+
+eval:
+  interval: 10
+  batch_size: 512
+
+checkpointing:
+  max_to_keep: 1
+  save_interval_steps: 50
+  directory: checkpoints/hex8_katatf_fast_seed0
+
+logging:
+  jsonl_path: outputs/hex8_katatf_fast/history.jsonl
+  wandb:
+    enabled: true

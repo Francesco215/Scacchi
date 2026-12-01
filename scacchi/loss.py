@@ -10,6 +10,7 @@ from jaxtyping import Array, Bool, Float, Int
 import optax
 
 from .dirichlet_mctx.native_targets import (
+    TARGET_BINNED,
     TARGET_PAD,
     TARGET_CATEGORICAL,
     TARGET_DIRICHLET,
@@ -22,6 +23,8 @@ from .histogram import (
     CONCENTRATION_HISTOGRAM_NUM_BINS,
     CONCENTRATION_HISTOGRAM_SERIES,
 )
+from . import binned
+from .types import TrainingLoop
 
 if TYPE_CHECKING:
     from .play import TrainingSamples
@@ -64,6 +67,13 @@ class TrainMetrics(NamedTuple):
     q_dir_kl_loss: Float[Array, "*batch"]
     value_outcome_loss: Float[Array, "*batch"]
     q_outcome_loss: Float[Array, "*batch"]
+    value_binned_loss: Float[Array, "*batch"]
+    q_binned_loss: Float[Array, "*batch"]
+    value_belief_entropy: Float[Array, "*batch"]
+    value_belief_variance: Float[Array, "*batch"]
+    q_belief_entropy: Float[Array, "*batch"]
+    q_belief_variance: Float[Array, "*batch"]
+    belief_head_is_binned: Float[Array, "*batch"]
     dirichlet_concentration_histogram_counts: Float[
         Array,
         "4 concentration_bin",
@@ -250,7 +260,18 @@ def make_compute_input_for_lossfn(
             )
             return values[::-1]
 
-        value_tgt = jax.vmap(trajectory_value_targets)(source.reward, source.discount)
+        loss_mask_mode = config.training.losses.loss_mask_mode
+        need_value_tgt = (
+            config.training.loop != TrainingLoop.fast
+            or config.training.losses.policy_target_mode == "winner_action"
+            or config.training.losses.value_outcome_weight != 0.0
+            or config.training.losses.q_outcome_weight != 0.0
+        )
+        value_tgt = (
+            jax.vmap(trajectory_value_targets)(source.reward, source.discount)
+            if need_value_tgt
+            else jnp.zeros_like(source.reward)
+        )
         policy_tgt = jnp.asarray(policy)
         policy_loss_mask = legal_policy_mask & search_loss_mask
         value_loss_mask = search_loss_mask
@@ -276,7 +297,7 @@ def make_compute_input_for_lossfn(
         terminal_edge_targets = config.training.losses.terminal_edge_targets
         terminal_parent_targets = config.training.losses.terminal_parent_targets
         if terminal_edge_targets or terminal_parent_targets:
-            outcome_index = _outcome_index(source.reward, beta_v_target.shape[-1])
+            outcome_index = _outcome_index(source.reward, config.env.resolved_num_outcomes())
             played_action_mask = jax.nn.one_hot(
                 source.played_action,
                 beta_q_target.shape[-2],
@@ -330,6 +351,12 @@ def make_compute_input_for_lossfn(
                 "loss native_targets after terminal_parent_targets",
                 native_targets,
             )
+
+        if config.training.loop == TrainingLoop.fast:
+            policy_tgt = policy_tgt.astype(jnp.bfloat16)
+            beta_q_target = beta_q_target.astype(jnp.bfloat16)
+            beta_v_target = beta_v_target.astype(jnp.bfloat16)
+            q_pair_weight = q_pair_weight.astype(jnp.bfloat16)
 
         sample = Sample(
             obs=source.obs,
@@ -743,7 +770,8 @@ def _head_concentration_metrics(
     concentration = _masked_mean(mass, mask)
     zero = jnp.zeros_like(concentration)
     floor_fraction = clip_fraction = dirichlet_clip_fraction = reference_fraction = zero
-    floor = config.model.dirichlet_concentration_floor
+    dirichlet_head = config.model.dirichlet_head()
+    floor = None if dirichlet_head is None else dirichlet_head.concentration_floor
     clip = config.training.regularization.dirichlet_concentration_clip
     if floor is not None:
         threshold = jnp.asarray(float(floor) + max(1e-3, 0.01 * float(floor)), dtype=count_dtype)
@@ -751,7 +779,7 @@ def _head_concentration_metrics(
     if clip is not None:
         threshold = jnp.asarray(float(clip) - 0.01 * float(clip), dtype=count_dtype)
         reference_fraction = _masked_mean((mass >= threshold).astype(mass.dtype), categorical)
-        if str(config.model.dirichlet_head_parameterization) == "legacy":
+        if dirichlet_head is not None and str(dirichlet_head.parameterization) == "legacy":
             clip_range = float(clip) if floor is None else float(clip) - float(floor)
             threshold = jnp.asarray(float(clip) - 0.01 * clip_range, dtype=count_dtype)
             at_clip = (mass >= threshold).astype(mass.dtype)
@@ -786,194 +814,125 @@ def _head_concentration_metrics(
     return metrics, histograms
 
 
-def _compute_dirichlet_losses(
-    logits: jax.Array,
-    alpha_v: jax.Array,
-    alpha_q: jax.Array,
-    data: Sample,
-    config,
-) -> tuple[jax.Array, TrainMetrics]:
+def _native_binned_loss(target, probs, kind, outcome, weight):
+    """NLL of the search's belief under the predicted one, per head entry.
+
+    A proven outcome is a point mass on the first (loss) or last (win) atom.
+    """
+    kind = jnp.asarray(kind)
+    valid = (kind == TARGET_BINNED) | (kind == TARGET_CATEGORICAL)
+    index = jnp.asarray(outcome, dtype=jnp.int32) * (probs.shape[-1] - 1)
+    exact = jax.nn.one_hot(index, probs.shape[-1], dtype=probs.dtype)
+    target = jnp.where((kind == TARGET_CATEGORICAL)[..., None], exact, target)
+    target = jax.lax.stop_gradient(jnp.where(valid[..., None], target, 0.0))
+    loss = -jnp.sum(target * jnp.log(jnp.maximum(probs, jnp.finfo(probs.dtype).tiny)), axis=-1)
+    return loss * jnp.where(valid, weight, 0.0)
+
+
+def all_losses(logits: jax.Array, alpha_v: jax.Array, alpha_q: jax.Array, data: Sample, config, *, bin_support: jax.Array | None = None) -> tuple[jax.Array, TrainMetrics]:
+    """Every loss term and training metric for one minibatch: the policy, and V and Q as Dirichlet or binned beliefs."""
+    dirichlet_head = config.model.dirichlet_head()
     native_fields = _native_target_fields(data, data.beta_Q_target, data.beta_V_target)
     policy_loss_mask = _mask_or(data.policy_loss_mask, data.value_mask)
     value_loss_mask = _mask_or(data.value_loss_mask, data.value_mask)
     search_loss_mask = _mask_or(data.search_loss_mask, policy_loss_mask)
-    policy_loss = optax.softmax_cross_entropy(logits, data.policy_tgt, where=data.policy_mask)
+    policy_tgt_f32 = data.policy_tgt.astype(logits.dtype)
+    beta_v_f32 = data.beta_V_target.astype(alpha_v.dtype)
+    beta_q_f32 = data.beta_Q_target.astype(alpha_q.dtype)
+    policy_loss = optax.softmax_cross_entropy(logits, policy_tgt_f32, where=data.policy_mask)
     policy_loss = _masked_mean(policy_loss, policy_loss_mask)
-    policy_target_entropy = _categorical_entropy_from_probs(data.policy_tgt, data.policy_mask)
+    policy_target_entropy = _categorical_entropy_from_probs(policy_tgt_f32, data.policy_mask)
     policy_target_entropy = _masked_mean(policy_target_entropy, policy_loss_mask)
     policy_kl_hat = jax.lax.stop_gradient(policy_loss - policy_target_entropy)
 
-    categorical_reference_concentration = (
-        config.training.regularization.dirichlet_concentration_clip
-    )
+    categorical_reference_concentration = config.training.regularization.dirichlet_concentration_clip
     dirichlet_loss_mode = str(config.training.losses.dirichlet_loss_mode)
-    value_dir_kl = _native_dirichlet_loss(
-        data.beta_V_target,
-        alpha_v,
-        native_fields["v_target_kind"],
-        native_fields["v_target_outcome"],
-        native_fields["v_target_weight"],
-        categorical_reference_concentration,
-        dirichlet_loss_mode,
-    )
-    value_dir_kl_loss = _native_masked_mean(
-        value_dir_kl,
-        value_loss_mask,
-        native_fields["v_target_kind"],
-    )
+    def native_loss(beta, alpha, kind, outcome, weight):
+        if bin_support is not None:
+            return _native_binned_loss(beta, alpha, kind, outcome, weight)
+        return _native_dirichlet_loss(beta, alpha, kind, outcome, weight, categorical_reference_concentration, dirichlet_loss_mode)
 
-    q_dir_kl = _native_dirichlet_loss(
-        data.beta_Q_target,
-        alpha_q,
-        native_fields["q_target_kind"],
-        native_fields["q_target_outcome"],
-        native_fields["q_target_weight"],
-        categorical_reference_concentration,
-        dirichlet_loss_mode,
-    )
-    q_row_mask = (
-        value_loss_mask
-        if config.training.losses.loss_mask_mode == "value"
-        else search_loss_mask
-    )
-    q_supervised_pair_mask = (
-        data.q_supervised_pair_mask
-        & data.policy_mask
-        & q_row_mask[..., None]
-    )
-    q_pair_weights = jnp.where(
-        q_supervised_pair_mask,
-        data.q_pair_weight,
-        0.0,
-    )
-    q_dir_kl_mask = _native_loss_mask(
-        q_dir_kl,
-        q_supervised_pair_mask,
-        native_fields["q_target_kind"],
-    )
+    value_dir_kl = native_loss(beta_v_f32, alpha_v, native_fields["v_target_kind"], native_fields["v_target_outcome"], native_fields["v_target_weight"])
+    value_dir_kl_loss = _native_masked_mean(value_dir_kl, value_loss_mask, native_fields["v_target_kind"])
+
+    q_dir_kl = native_loss(beta_q_f32, alpha_q, native_fields["q_target_kind"], native_fields["q_target_outcome"], native_fields["q_target_weight"])
+    q_row_mask = value_loss_mask if config.training.losses.loss_mask_mode == "value" else search_loss_mask
+    q_supervised_pair_mask = data.q_supervised_pair_mask & data.policy_mask & q_row_mask[..., None]
+    q_pair_weights = jnp.where(q_supervised_pair_mask, data.q_pair_weight, 0.0)
+    q_dir_kl_mask = _native_loss_mask(q_dir_kl, q_supervised_pair_mask, native_fields["q_target_kind"])
     q_pair_reduction = config.training.losses.q_supervision.reduction
     if q_pair_reduction == "mean_over_selected_state_action_pairs":
-        q_dir_kl_loss = _native_masked_mean(
-            q_dir_kl,
-            q_supervised_pair_mask,
-            native_fields["q_target_kind"],
-        )
+        q_dir_kl_loss = _native_masked_mean(q_dir_kl, q_supervised_pair_mask, native_fields["q_target_kind"])
     elif q_pair_reduction == "legacy_normalized_source_weighted_mean":
-        q_pair_weights = jnp.where(
-            q_dir_kl_mask,
-            q_pair_weights,
-            0.0,
-        )
-        q_dir_kl = jnp.where(
-            q_dir_kl_mask,
-            jnp.nan_to_num(q_dir_kl),
-            jnp.zeros_like(q_dir_kl),
-        )
+        q_pair_weights = jnp.where(q_dir_kl_mask, q_pair_weights, 0.0)
+        q_dir_kl = jnp.where(q_dir_kl_mask, jnp.nan_to_num(q_dir_kl), jnp.zeros_like(q_dir_kl))
         q_eps = jnp.asarray(jnp.finfo(q_dir_kl.dtype).eps, dtype=q_dir_kl.dtype)
-        q_dir_kl_loss = jnp.sum(q_pair_weights * q_dir_kl) / jnp.maximum(
-            jnp.sum(q_pair_weights),
-            q_eps,
-        )
-        q_dir_kl_loss = jnp.where(
-            jnp.any(q_supervised_pair_mask) & ~jnp.any(q_dir_kl_mask),
-            jnp.asarray(jnp.nan, dtype=q_dir_kl_loss.dtype),
-            q_dir_kl_loss,
-        )
+        q_dir_kl_loss = jnp.sum(q_pair_weights * q_dir_kl) / jnp.maximum(jnp.sum(q_pair_weights), q_eps)
+        q_dir_kl_loss = jnp.where(jnp.any(q_supervised_pair_mask) & ~jnp.any(q_dir_kl_mask), jnp.asarray(jnp.nan, dtype=q_dir_kl_loss.dtype), q_dir_kl_loss)
     else:
         raise ValueError(f"unknown Q pair reduction: {q_pair_reduction!r}")
 
     outcome_mask = _mask_or(data.outcome_mask, data.value_mask)
-    outcome_index = _outcome_index(data.value_tgt, alpha_v.shape[-1])
-    value_outcome = _dirichlet_mean_categorical_nll(alpha_v, outcome_index)
-    value_outcome_mask = outcome_mask & (
-        native_fields["v_target_kind"] != int(TARGET_CATEGORICAL)
-    )
+    outcome_index = _outcome_index(data.value_tgt, config.env.resolved_num_outcomes())
+    def outcome_nll(alpha):
+        if bin_support is not None:
+            p = binned.mean(alpha, bin_support)
+            alpha = jnp.stack((1.0 - p, p), axis=-1)
+        return _dirichlet_mean_categorical_nll(alpha, outcome_index)
+    value_outcome = outcome_nll(alpha_v)
+    value_outcome_mask = outcome_mask & (native_fields["v_target_kind"] != int(TARGET_CATEGORICAL))
     value_outcome_loss = _masked_mean(value_outcome, value_outcome_mask)
     played_alpha_q = _gather_played_action(alpha_q, data.played_action)
-    q_outcome = _dirichlet_mean_categorical_nll(played_alpha_q, outcome_index)
-    played_q_target_kind = _gather_played_action_field(
-        native_fields["q_target_kind"],
-        data.played_action,
-    )
-    q_outcome_mask = outcome_mask & (
-        played_q_target_kind != int(TARGET_CATEGORICAL)
-    )
+    q_outcome = outcome_nll(played_alpha_q)
+    played_q_target_kind = _gather_played_action_field(native_fields["q_target_kind"], data.played_action)
+    q_outcome_mask = outcome_mask & (played_q_target_kind != int(TARGET_CATEGORICAL))
     q_outcome_loss = _masked_mean(q_outcome, q_outcome_mask)
 
     count_dtype = alpha_v.dtype
     concentration_metrics = {}
     histograms = []
+    belief_metrics = {}
     for head, alpha, beta, kind, mask in (
-        ("V", alpha_v, data.beta_V_target, native_fields["v_target_kind"], value_loss_mask),
-        ("Q", alpha_q, data.beta_Q_target, native_fields["q_target_kind"], q_supervised_pair_mask),
+        ("V", alpha_v, beta_v_f32, native_fields["v_target_kind"], value_loss_mask),
+        ("Q", alpha_q, beta_q_f32, native_fields["q_target_kind"], q_supervised_pair_mask),
     ):
-        head_metrics, head_histograms = _head_concentration_metrics(
-            head, alpha, beta, kind, mask, config, count_dtype,
-        )
+        if bin_support is not None:
+            entropy = -jnp.sum(alpha * jnp.log(jnp.maximum(alpha, jnp.finfo(alpha.dtype).tiny)), axis=-1)
+            mu = binned.mean(alpha, bin_support)
+            variance = jnp.sum(alpha * (bin_support - mu[..., None]) ** 2, axis=-1)
+            prefix = "value" if head == "V" else "q"
+            belief_metrics[f"{prefix}_belief_entropy"] = _masked_mean(entropy, mask)
+            belief_metrics[f"{prefix}_belief_variance"] = _masked_mean(variance, mask)
+            lower = head.lower()
+            categorical_count = jnp.sum((mask & (kind == TARGET_CATEGORICAL)).astype(count_dtype))
+            native_count = jnp.sum((mask & (kind != TARGET_PAD)).astype(count_dtype))
+            belief_metrics[f"{lower}_categorical_target_count"] = categorical_count
+            belief_metrics[f"{lower}_native_target_count"] = native_count
+            belief_metrics[f"{lower}_categorical_target_fraction"] = categorical_count / jnp.maximum(native_count, 1)
+            continue
+        head_metrics, head_histograms = _head_concentration_metrics(head, alpha, beta, kind, mask, config, count_dtype)
         concentration_metrics.update(head_metrics)
         histograms.extend(head_histograms)
 
-    q_supervised_actions_per_row = _masked_mean(
-        jnp.sum(q_supervised_pair_mask.astype(count_dtype), axis=-1),
-        q_row_mask,
-    )
+    q_supervised_actions_per_row = _masked_mean(jnp.sum(q_supervised_pair_mask.astype(count_dtype), axis=-1), q_row_mask)
     q_population_mask = data.policy_mask & q_row_mask[..., None]
-    q_positive_evidence_action_mask = (
-        _mask_or(
-            data.q_positive_evidence_action_mask,
-            jnp.zeros_like(q_population_mask),
-        )
-        & q_population_mask
-    )
-    q_positive_policy_action_mask = (
-        _mask_or(
-            data.q_positive_policy_action_mask,
-            jnp.zeros_like(q_population_mask),
-        )
-        & q_population_mask
-    )
-    q_solved_action_mask = q_population_mask & (
-        native_fields["q_target_kind"] == int(TARGET_CATEGORICAL)
-    )
-    q_positive_evidence_action_count = jnp.sum(
-        q_positive_evidence_action_mask.astype(count_dtype)
-    )
-    q_positive_policy_action_count = jnp.sum(
-        q_positive_policy_action_mask.astype(count_dtype)
-    )
-    q_solved_action_count = jnp.sum(
-        q_solved_action_mask.astype(count_dtype)
-    )
-    q_supervised_action_count = jnp.sum(
-        q_supervised_pair_mask.astype(count_dtype)
-    )
-    q_population_action_count = jnp.sum(
-        q_population_mask.astype(count_dtype)
-    )
-    q_supervised_action_fraction = q_supervised_action_count / jnp.maximum(
-        q_population_action_count,
-        jnp.ones((), dtype=count_dtype),
-    )
+    q_positive_evidence_action_mask = _mask_or(data.q_positive_evidence_action_mask, jnp.zeros_like(q_population_mask)) & q_population_mask
+    q_positive_policy_action_mask = _mask_or(data.q_positive_policy_action_mask, jnp.zeros_like(q_population_mask)) & q_population_mask
+    q_solved_action_mask = q_population_mask & (native_fields["q_target_kind"] == int(TARGET_CATEGORICAL))
+    q_positive_evidence_action_count = jnp.sum(q_positive_evidence_action_mask.astype(count_dtype))
+    q_positive_policy_action_count = jnp.sum(q_positive_policy_action_mask.astype(count_dtype))
+    q_solved_action_count = jnp.sum(q_solved_action_mask.astype(count_dtype))
+    q_supervised_action_count = jnp.sum(q_supervised_pair_mask.astype(count_dtype))
+    q_population_action_count = jnp.sum(q_population_mask.astype(count_dtype))
+    q_supervised_action_fraction = q_supervised_action_count / jnp.maximum(q_population_action_count, jnp.ones((), dtype=count_dtype))
 
     total_loss = sum(
         (
             _weighted_loss_term(config.training.losses.policy_weight, policy_loss),
-            _weighted_loss_term(
-                config.training.losses.value_dir_kl_weight,
-                value_dir_kl_loss,
-            ),
-            _weighted_loss_term(
-                config.training.losses.q_dir_kl_weight,
-                q_dir_kl_loss,
-            ),
-            _weighted_loss_term(
-                config.training.losses.value_outcome_weight,
-                value_outcome_loss,
-            ),
-            _weighted_loss_term(
-                config.training.losses.q_outcome_weight,
-                q_outcome_loss,
-            ),
+            _weighted_loss_term(config.training.losses.value_dir_kl_weight, value_dir_kl_loss),
+            _weighted_loss_term(config.training.losses.q_dir_kl_weight, q_dir_kl_loss),
+            _weighted_loss_term(config.training.losses.value_outcome_weight, value_outcome_loss),
+            _weighted_loss_term(config.training.losses.q_outcome_weight, q_outcome_loss),
         ),
         start=jnp.zeros_like(policy_loss),
     )
@@ -984,16 +943,17 @@ def _compute_dirichlet_losses(
         policy_nll_loss=policy_loss,
         policy_kl_hat=policy_kl_hat,
         policy_target_entropy=policy_target_entropy,
-        value_dir_kl_loss=value_dir_kl_loss,
-        q_dir_kl_loss=q_dir_kl_loss,
+        value_dir_kl_loss=value_dir_kl_loss if bin_support is None else jnp.zeros_like(value_dir_kl_loss),
+        q_dir_kl_loss=q_dir_kl_loss if bin_support is None else jnp.zeros_like(q_dir_kl_loss),
+        value_binned_loss=value_dir_kl_loss if bin_support is not None else jnp.zeros_like(value_dir_kl_loss),
+        q_binned_loss=q_dir_kl_loss if bin_support is not None else jnp.zeros_like(q_dir_kl_loss),
+        belief_head_is_binned=jnp.asarray(bin_support is not None, dtype=count_dtype),
         value_outcome_loss=value_outcome_loss,
         q_outcome_loss=q_outcome_loss,
-        dirichlet_concentration_histogram_counts=jnp.stack(histograms, axis=0),
-        dirichlet_head_is_legacy=jnp.asarray(
-            str(config.model.dirichlet_head_parameterization) == "legacy",
-            dtype=count_dtype,
-        ),
+        dirichlet_concentration_histogram_counts=jnp.stack(histograms, axis=0) if histograms else jnp.zeros((len(CONCENTRATION_HISTOGRAM_SERIES), CONCENTRATION_HISTOGRAM_NUM_BINS), dtype=count_dtype),
+        dirichlet_head_is_legacy=jnp.asarray(dirichlet_head is not None and str(dirichlet_head.parameterization) == "legacy", dtype=count_dtype),
         **concentration_metrics,
+        **belief_metrics,
         q_supervised_actions_per_row=q_supervised_actions_per_row,
         q_positive_evidence_action_count=q_positive_evidence_action_count,
         q_positive_policy_action_count=q_positive_policy_action_count,
@@ -1004,9 +964,19 @@ def _compute_dirichlet_losses(
     return total_loss, metrics
 
 
+def _training_output(model, optimizer, observations, config):
+    if getattr(model, "training_kernel", "xla") in {"int8", "int8_fused", "int8_fused_core", "mxfp8"}:
+        # The optimizer step is checkpointed; a resumed run continues its rounding stream.
+        key = jax.random.fold_in(jax.random.key(config.run.seed), optimizer.step[...])
+        return model(observations, train=True, training_key=key)
+    return model(observations, train=True)
+
+
 def train(model: Any, optimizer: nnx.Optimizer, data: Sample, config):
     def loss_fn(model: Any):
-        output = model(data.obs, train=True)
+        output = _training_output(model, optimizer, data.obs, config)
+        if isinstance(output, binned.BinnedOutput):
+            return all_losses(output.logits, output.value_probs, output.action_probs, data, config, bin_support=output.support)
         if len(output) == 2:
             logits, value = output
             policy_loss, value_loss = _compute_losses(logits, value, data, config)
@@ -1019,7 +989,7 @@ def train(model: Any, optimizer: nnx.Optimizer, data: Sample, config):
             return policy_loss + value_loss, metrics
 
         logits, alpha_v, alpha_q = output
-        return _compute_dirichlet_losses(logits, alpha_v, alpha_q, data, config)
+        return all_losses(logits, alpha_v, alpha_q, data, config)
 
     (_, metrics), grads = nnx.value_and_grad(
         loss_fn,
@@ -1027,3 +997,63 @@ def train(model: Any, optimizer: nnx.Optimizer, data: Sample, config):
     )(model)
     optimizer.update(model, grads)
     return metrics
+
+
+def train_binned_fast(
+    model: Any,
+    optimizer: nnx.Optimizer,
+    data: Sample,
+    config,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Lightweight gradient step for AZBinnedNet without per-step diagnostic reductions."""
+
+    def loss_fn(model: Any):
+        output = _training_output(model, optimizer, data.obs, config)
+        logits, alpha_v, alpha_q = output.logits, output.value_probs, output.action_probs
+        policy_loss_mask = _mask_or(data.policy_loss_mask, data.value_mask)
+        value_loss_mask = _mask_or(data.value_loss_mask, data.value_mask)
+        search_loss_mask = _mask_or(data.search_loss_mask, policy_loss_mask)
+
+        policy_loss = optax.softmax_cross_entropy(
+            logits, data.policy_tgt.astype(logits.dtype), where=data.policy_mask
+        )
+        policy_loss = _masked_mean(policy_loss, policy_loss_mask)
+
+        v_kind = data.v_target_kind
+        v_loss = _native_binned_loss(
+            data.beta_V_target.astype(alpha_v.dtype),
+            alpha_v,
+            v_kind,
+            data.v_target_outcome,
+            data.v_target_weight,
+        )
+        v_loss = _native_masked_mean(v_loss, value_loss_mask, v_kind)
+
+        q_kind = data.q_target_kind
+        q_loss_raw = _native_binned_loss(
+            data.beta_Q_target.astype(alpha_q.dtype),
+            alpha_q,
+            q_kind,
+            data.q_target_outcome,
+            data.q_target_weight,
+        )
+        q_row_mask = value_loss_mask if config.training.losses.loss_mask_mode == "value" else search_loss_mask
+        q_pair_mask = data.q_supervised_pair_mask & data.policy_mask & q_row_mask[..., None]
+        if config.training.losses.q_supervision.reduction == "mean_over_selected_state_action_pairs":
+            q_loss = _native_masked_mean(q_loss_raw, q_pair_mask, q_kind)
+        else:
+            q_dir_kl_mask = _native_loss_mask(q_loss_raw, q_pair_mask, q_kind)
+            weights = jnp.where(q_dir_kl_mask, data.q_pair_weight.astype(q_loss_raw.dtype), 0.0)
+            safe_q = jnp.where(q_dir_kl_mask, jnp.nan_to_num(q_loss_raw), 0.0)
+            q_loss = jnp.sum(weights * safe_q) / jnp.maximum(jnp.sum(weights), jnp.finfo(q_loss_raw.dtype).eps)
+
+        total = (
+            _weighted_loss_term(config.training.losses.policy_weight, policy_loss)
+            + _weighted_loss_term(config.training.losses.value_dir_kl_weight, v_loss)
+            + _weighted_loss_term(config.training.losses.q_dir_kl_weight, q_loss)
+        )
+        return total, (policy_loss, v_loss, q_loss)
+
+    (_, losses), grads = nnx.value_and_grad(loss_fn, has_aux=True)(model)
+    optimizer.update(model, grads)
+    return losses

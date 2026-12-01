@@ -17,6 +17,7 @@ from scacchi.play_search import PlayerOutput
 from scacchi.types import (
     ActionCommitmentConfig,
     ActionCommitmentType,
+    BoardlawConfig,
     Config,
     EvalConfig,
     GumbelSearchConfig,
@@ -202,31 +203,15 @@ def test_make_mcts_evaluate_delegates_to_play_eval_smoke():
         gumbel=GumbelSearchConfig(num_simulations=1),
     )
     config = Config(
-        model=ModelConfig(
-            network=Network.boardlaw,
-            num_channels=8,
-            num_layers=1,
-        ),
+        model=ModelConfig(network=Network.boardlaw, boardlaw=BoardlawConfig(channels=8, blocks=1)),
         eval=EvalConfig(
             batch_size=2,
             player_search=search,
             baseline_search=search,
         ),
     )
-    model = BoardlawNet(
-        num_actions=env.num_actions,
-        observation_shape=env.observation_shape,
-        width=8,
-        depth=1,
-        rngs=nnx.Rngs(0),
-    )
-    baseline_model = BoardlawNet(
-        num_actions=env.num_actions,
-        observation_shape=env.observation_shape,
-        width=8,
-        depth=1,
-        rngs=nnx.Rngs(1),
-    )
+    model = BoardlawNet(BoardlawConfig(channels=8, blocks=1), env.num_actions, env.observation_shape, nnx.Rngs(0))
+    baseline_model = BoardlawNet(BoardlawConfig(channels=8, blocks=1), env.num_actions, env.observation_shape, nnx.Rngs(1))
 
     returns = make_mcts_evaluate(env, config, baseline_model)(
         jax.random.PRNGKey(2),
@@ -244,11 +229,7 @@ def test_policy_eval_accepts_logits_only_baseline_smoke():
         policy=PolicySearchConfig(temperature=1.0),
     )
     config = Config(
-        model=ModelConfig(
-            network=Network.boardlaw,
-            num_channels=8,
-            num_layers=1,
-        ),
+        model=ModelConfig(network=Network.boardlaw, boardlaw=BoardlawConfig(channels=8, blocks=1)),
         eval=EvalConfig(
             batch_size=2,
             player_search=search,
@@ -261,13 +242,7 @@ def test_policy_eval_accepts_logits_only_baseline_smoke():
             ),
         ),
     )
-    model = BoardlawNet(
-        num_actions=env.num_actions,
-        observation_shape=env.observation_shape,
-        width=8,
-        depth=1,
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawNet(BoardlawConfig(channels=8, blocks=1), env.num_actions, env.observation_shape, nnx.Rngs(0))
 
     def logits_only_baseline(obs: jax.Array) -> jax.Array:
         return jnp.zeros((obs.shape[0], env.num_actions), dtype=jnp.float32)
