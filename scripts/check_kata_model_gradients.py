@@ -35,7 +35,7 @@ GROUPS = (("attention q/k/v", ("attns", "q_proj")), ("attention q/k/v", ("attns"
 
 
 def build(config, env, kernel, checkpoint):
-    config.model.transformer_training_kernel = kernel
+    config.model.aznet_kata_transformer.training_kernel = kernel
     model = build_model(config, num_actions=env.num_actions, observation_shape=env.observation_shape,
                         rngs=nnx.Rngs(config.run.seed))
     opt = build_optimizer(model, config)

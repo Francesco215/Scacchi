@@ -11,8 +11,11 @@ from flax import nnx
 from .dirichlet_mctx import outcomes
 from . import binned
 
+from .types import Network
+
 if TYPE_CHECKING:
-    from .types import BinConfig, Config
+    from .types import (AZBinnedNetConfig, AZDirichletNetConfig, AZNetConfig, BinConfig, BoardlawConfig, BoardlawDirichletConfig, Config,
+                        InklingConfig, KataConvConfig, KataTransformerConfig)
 
 
 def _dtype_from_name(name: str):
@@ -22,7 +25,7 @@ def _dtype_from_name(name: str):
         return jnp.bfloat16
     if name in {"float16", "fp16", "f16"}:
         return jnp.float16
-    raise ValueError(f"unknown model.compute_dtype: {name!r}")
+    raise ValueError(f"unknown compute_dtype: {name!r}")
 
 
 def _squared_softplus_concentration_logit(concentration: float) -> float:
@@ -377,17 +380,8 @@ class BlockV2(nnx.Module):
 class AZNet(nnx.Module):
     """AlphaZero NN architecture."""
 
-    def __init__(
-        self,
-        num_actions: int,
-        observation_shape: Sequence[int],
-        *,
-        num_channels: int = 64,
-        num_blocks: int = 5,
-        resnet_v2: bool = True,
-        dtype=jnp.float32,
-        rngs: nnx.Rngs,
-    ):
+    def __init__(self, config: AZNetConfig, num_actions: int, observation_shape: Sequence[int], rngs: nnx.Rngs):
+        num_channels, num_blocks, resnet_v2, dtype = config.channels, config.blocks, config.resnet_v2, _dtype_from_name(config.compute_dtype)
         height, width, input_channels = observation_shape
         self.num_actions = num_actions
         self.num_channels = num_channels
@@ -466,24 +460,9 @@ class AZBeliefNet(nnx.Module):
     Binned heads keep feature widths fixed as the output resolution changes.
     """
 
-    def __init__(
-        self,
-        num_actions: int,
-        observation_shape: Sequence[int],
-        *,
-        num_outcomes: int = 3,
-        num_channels: int = 64,
-        num_blocks: int = 5,
-        resnet_v2: bool = True,
-        dtype=jnp.float32,
-        dirichlet_concentration_clip: float | None = 8.0,
-        dirichlet_concentration_floor: float | None = None,
-        dirichlet_initial_concentration: float | None = None,
-        dirichlet_head_parameterization: str = "log_concentration",
-        bins: BinConfig | None = None,
-        fp8_training: bool = False,
-        rngs: nnx.Rngs,
-    ):
+    def __init__(self, num_actions: int, observation_shape: Sequence[int], *, num_outcomes: int, num_channels: int, num_blocks: int, resnet_v2: bool, dtype, fp8_training: bool,
+                 bins: BinConfig | None, dirichlet_head_parameterization: str, dirichlet_concentration_floor: float | None, dirichlet_initial_concentration: float | None,
+                 dirichlet_concentration_clip: float | None, rngs: nnx.Rngs):
         height, width, input_channels = observation_shape
         self.num_actions = num_actions
         self.num_outcomes = num_outcomes
@@ -682,14 +661,21 @@ class AZBeliefNet(nnx.Module):
 class AZDirichletNet(AZBeliefNet):
     """AlphaZero features with positive Dirichlet V/Q heads."""
 
+    def __init__(self, config: AZDirichletNetConfig, num_actions: int, observation_shape: Sequence[int], *, num_outcomes: int, dirichlet_concentration_clip: float | None, rngs: nnx.Rngs):
+        head = config.dirichlet_head
+        super().__init__(num_actions, observation_shape, num_outcomes=num_outcomes, num_channels=config.channels, num_blocks=config.blocks, resnet_v2=config.resnet_v2,
+                         dtype=_dtype_from_name(config.compute_dtype), fp8_training=config.fp8_training, bins=None, dirichlet_head_parameterization=str(head.parameterization),
+                         dirichlet_concentration_floor=head.concentration_floor, dirichlet_initial_concentration=head.initial_concentration,
+                         dirichlet_concentration_clip=dirichlet_concentration_clip, rngs=rngs)
+
 
 class AZBinnedNet(AZBeliefNet):
     """AlphaZero features with categorical beliefs over win probability. Two outcomes, no Dirichlet concentration."""
 
-    def __init__(self, num_actions: int, observation_shape: Sequence[int], *, bins: BinConfig, num_channels: int = 64, num_blocks: int = 5,
-                 resnet_v2: bool = True, dtype=jnp.float32, fp8_training: bool = False, rngs: nnx.Rngs):
-        super().__init__(num_actions, observation_shape, num_outcomes=2, num_channels=num_channels, num_blocks=num_blocks, resnet_v2=resnet_v2,
-                         dtype=dtype, dirichlet_concentration_clip=None, bins=bins, fp8_training=fp8_training, rngs=rngs)
+    def __init__(self, config: AZBinnedNetConfig, num_actions: int, observation_shape: Sequence[int], rngs: nnx.Rngs):
+        super().__init__(num_actions, observation_shape, num_outcomes=2, num_channels=config.channels, num_blocks=config.blocks, resnet_v2=config.resnet_v2,
+                         dtype=_dtype_from_name(config.compute_dtype), fp8_training=config.fp8_training, bins=config.bins, dirichlet_head_parameterization="log_concentration",
+                         dirichlet_concentration_floor=None, dirichlet_initial_concentration=None, dirichlet_concentration_clip=None, rngs=rngs)
 
 
 class RMSNorm(nnx.Module):
@@ -976,19 +962,9 @@ class KataConvBlock(nnx.Module):
 class AZKataConvBinnedNet(nnx.Module):
     """Modernized KataGo ConvNet (RMSNorm, SiLU, Global Pooling, spatial Q/Policy heads)."""
 
-    def __init__(
-        self,
-        num_actions: int,
-        observation_shape: Sequence[int],
-        *,
-        num_channels: int = 128,
-        num_blocks: int = 6,
-        bins: BinConfig,
-        dtype=jnp.bfloat16,
-        fp8_training: bool = False,
-        canonicalize_hex_color: bool = True,
-        rngs: nnx.Rngs,
-    ):
+    def __init__(self, config: KataConvConfig, num_actions: int, observation_shape: Sequence[int], rngs: nnx.Rngs):
+        num_channels, num_blocks, bins, dtype = config.channels, config.blocks, config.bins, _dtype_from_name(config.compute_dtype)
+        fp8_training, canonicalize_hex_color = config.fp8_training, config.canonicalize_hex_color
         height, width, input_channels = observation_shape
         self.num_actions = int(num_actions)
         self.num_channels = int(num_channels)
@@ -1331,26 +1307,10 @@ class KataNestedBottleneckTransformerBlock(nnx.Module):
 class AZKataTransformerBinnedNet(nnx.Module):
     """2026 KataGo Transformer (3x3 stem + QK-Norm 2D-RoPE SwiGLU blocks + spatial Policy/Q)."""
 
-    def __init__(
-        self,
-        num_actions: int,
-        observation_shape: Sequence[int],
-        *,
-        num_channels: int = 192,
-        num_blocks: int = 4,
-        mid_channels: int | None = None,
-        ffn_channels: int | None = None,
-        num_heads: int = 6,
-        inner_blocks: int = 1,
-        qk_norm: bool = True,
-        infer_chunk_size: int = 512,
-        bins: BinConfig,
-        dtype=jnp.bfloat16,
-        fp8_training: bool = False,
-        training_kernel: str = "xla",
-        canonicalize_hex_color: bool = True,
-        rngs: nnx.Rngs,
-    ):
+    def __init__(self, config: KataTransformerConfig, num_actions: int, observation_shape: Sequence[int], rngs: nnx.Rngs):
+        num_channels, num_blocks, mid_channels, ffn_channels, num_heads = config.channels, config.blocks, config.mid_channels, config.ffn_channels, config.heads
+        inner_blocks, qk_norm, infer_chunk_size, training_kernel = config.inner_blocks, config.qk_norm, config.infer_chunk_size, str(config.training_kernel)
+        bins, dtype, fp8_training, canonicalize_hex_color = config.bins, _dtype_from_name(config.compute_dtype), config.fp8_training, config.canonicalize_hex_color
         height, width, input_channels = observation_shape
         self.height = int(height)
         self.width = int(width)
@@ -1935,26 +1895,10 @@ class AZInklingBinnedNet(nnx.Module):
     When `passes > 1`: runs the 4-block looped Prelude / Core (x passes) / Coda graph.
     """
 
-    def __init__(
-        self,
-        num_actions: int,
-        observation_shape: Sequence[int],
-        *,
-        num_channels: int = 192,
-        num_blocks: int = 6,
-        layers_per_block: int = 2,
-        passes: int = 1,
-        ffn_channels: int | None = None,
-        num_heads: int = 6,
-        kv_heads: int = 2,
-        gate_rank: int = 32,
-        infer_chunk_size: int = 512,
-        bins: BinConfig,
-        dtype=jnp.bfloat16,
-        fp8_training: bool = False,
-        canonicalize_hex_color: bool = True,
-        rngs: nnx.Rngs,
-    ):
+    def __init__(self, config: InklingConfig, num_actions: int, observation_shape: Sequence[int], rngs: nnx.Rngs):
+        num_channels, num_blocks, layers_per_block, passes, ffn_channels = config.channels, config.blocks, config.layers_per_block, config.passes, config.ffn_channels
+        num_heads, kv_heads, gate_rank, infer_chunk_size = config.heads, config.kv_heads, config.gate_rank, config.infer_chunk_size
+        bins, dtype, fp8_training, canonicalize_hex_color = config.bins, _dtype_from_name(config.compute_dtype), config.fp8_training, config.canonicalize_hex_color
         height, width, input_channels = observation_shape
         self.height = int(height)
         self.width = int(width)
@@ -2127,17 +2071,8 @@ class BoardlawNet(nnx.Module):
     """Fully-connected ReZero residual net from Jones (2021),
     "Scaling Scaling Laws with Board Games" (arXiv:2104.03113)."""
 
-    def __init__(
-        self,
-        num_actions: int,
-        observation_shape: Sequence[int],
-        *,
-        width: int = 512,
-        depth: int = 8,
-        dtype=jnp.float32,
-        rezero_kernel_init: str = "variance_scaling",
-        rngs: nnx.Rngs,
-    ):
+    def __init__(self, config: BoardlawConfig, num_actions: int, observation_shape: Sequence[int], rngs: nnx.Rngs):
+        width, depth, dtype, rezero_kernel_init = config.channels, config.blocks, _dtype_from_name(config.compute_dtype), config.rezero_kernel_init
         self.num_actions = num_actions
         self.width = width
         self.depth = depth
@@ -2181,23 +2116,10 @@ class BoardlawNet(nnx.Module):
 class BoardlawDirichletNet(nnx.Module):
     """Boardlaw-style MLP with policy, value-Dirichlet, and Q-Dirichlet heads."""
 
-    def __init__(
-        self,
-        num_actions: int,
-        observation_shape: Sequence[int],
-        *,
-        num_outcomes: int = 2,
-        width: int = 512,
-        depth: int = 8,
-        dtype=jnp.float32,
-        dirichlet_concentration_clip: float | None = 8.0,
-        legacy_dirichlet_head_init: bool = False,
-        dirichlet_concentration_floor: float | None = None,
-        dirichlet_initial_concentration: float | None = None,
-        dirichlet_head_parameterization: str = "log_concentration",
-        rezero_kernel_init: str = "variance_scaling",
-        rngs: nnx.Rngs,
-    ):
+    def __init__(self, config: BoardlawDirichletConfig, num_actions: int, observation_shape: Sequence[int], *, num_outcomes: int, dirichlet_concentration_clip: float | None, rngs: nnx.Rngs):
+        width, depth, dtype, rezero_kernel_init = config.channels, config.blocks, _dtype_from_name(config.compute_dtype), config.rezero_kernel_init
+        legacy_dirichlet_head_init, head = config.legacy_dirichlet_head_init, config.dirichlet_head
+        dirichlet_head_parameterization, dirichlet_concentration_floor, dirichlet_initial_concentration = head.parameterization, head.concentration_floor, head.initial_concentration
         self.num_actions = num_actions
         self.num_outcomes = num_outcomes
         self.width = width
@@ -2340,134 +2262,25 @@ class BoardlawDirichletNet(nnx.Module):
         return logits.astype(jnp.float32), alpha_v, alpha_q
 
 
-def build_model(
-    config: Config,
-    *,
-    num_actions: int,
-    observation_shape: Sequence[int],
-    rngs: nnx.Rngs,
-) -> nnx.Module:
-    compute_dtype = _dtype_from_name(config.model.compute_dtype)
-    head_parameterization = str(config.model.dirichlet_head_parameterization)
-    legacy_concentration_clip = (
-        config.training.regularization.dirichlet_concentration_clip
-        if head_parameterization == "legacy"
-        else None
-    )
-
-    if config.model.network == "aznet":
-        return AZNet(
-            num_actions=num_actions,
-            observation_shape=observation_shape,
-            num_channels=config.model.num_channels,
-            num_blocks=config.model.num_layers,
-            resnet_v2=config.model.resnet_v2,
-            dtype=compute_dtype,
-            rngs=rngs,
-        )
-    if config.model.network == "aznet_binned":
-        return AZBinnedNet(
-            num_actions, observation_shape, bins=config.model.bins, num_channels=config.model.num_channels, num_blocks=config.model.num_layers,
-            resnet_v2=config.model.resnet_v2, dtype=compute_dtype, fp8_training=config.model.fp8_training, rngs=rngs,
-        )
-    if config.model.network == "aznet_dirichlet":
-        return AZDirichletNet(
-            num_actions=num_actions,
-            observation_shape=observation_shape,
-            num_outcomes=config.env.resolved_num_outcomes(),
-            num_channels=config.model.num_channels,
-            num_blocks=config.model.num_layers,
-            resnet_v2=config.model.resnet_v2,
-            dtype=compute_dtype,
-            dirichlet_concentration_clip=legacy_concentration_clip,
-            dirichlet_concentration_floor=(
-                config.model.dirichlet_concentration_floor
-            ),
-            dirichlet_initial_concentration=(
-                config.model.dirichlet_initial_concentration
-            ),
-            dirichlet_head_parameterization=head_parameterization,
-            fp8_training=config.model.fp8_training,
-            rngs=rngs,
-        )
-    if config.model.network == "aznet_kata_conv":
-        return AZKataConvBinnedNet(
-            num_actions=num_actions,
-            observation_shape=observation_shape,
-            num_channels=config.model.num_channels,
-            num_blocks=config.model.num_layers,
-            bins=config.model.bins,
-            dtype=compute_dtype,
-            fp8_training=bool(getattr(config.model, "fp8_training", False)),
-            canonicalize_hex_color=bool(getattr(config.model, "canonicalize_hex_color", True)),
-            rngs=rngs,
-        )
-    if config.model.network == "aznet_kata_transformer":
-        return AZKataTransformerBinnedNet(
-            num_actions=num_actions,
-            observation_shape=observation_shape,
-            num_channels=config.model.num_channels,
-            num_blocks=config.model.num_layers,
-            mid_channels=getattr(config.model, "transformer_mid_channels", None),
-            ffn_channels=getattr(config.model, "transformer_ffn_channels", None),
-            num_heads=int(getattr(config.model, "transformer_heads", 4)),
-            inner_blocks=int(getattr(config.model, "transformer_inner_blocks", 2)),
-            qk_norm=bool(getattr(config.model, "transformer_qk_norm", True)),
-            infer_chunk_size=int(getattr(config.model, "transformer_infer_chunk_size", 512)),
-            training_kernel=getattr(config.model, "transformer_training_kernel", "xla"),
-            bins=config.model.bins,
-            dtype=compute_dtype,
-            fp8_training=bool(getattr(config.model, "fp8_training", False)),
-            canonicalize_hex_color=bool(getattr(config.model, "canonicalize_hex_color", True)),
-            rngs=rngs,
-        )
-    if config.model.network == "aznet_inkling":
-        return AZInklingBinnedNet(
-            num_actions=num_actions,
-            observation_shape=observation_shape,
-            num_channels=config.model.num_channels,
-            num_blocks=config.model.num_layers,
-            layers_per_block=int(getattr(config.model, "inkling_layers_per_block", 2)),
-            passes=int(getattr(config.model, "inkling_passes", 1)),
-            ffn_channels=getattr(config.model, "transformer_ffn_channels", None),
-            num_heads=int(getattr(config.model, "transformer_heads", 6)),
-            kv_heads=int(getattr(config.model, "inkling_kv_heads", 2)),
-            gate_rank=int(getattr(config.model, "inkling_gate_rank", 32)),
-            infer_chunk_size=int(getattr(config.model, "transformer_infer_chunk_size", 512)),
-            bins=config.model.bins,
-            dtype=compute_dtype,
-            fp8_training=bool(getattr(config.model, "fp8_training", False)),
-            canonicalize_hex_color=bool(getattr(config.model, "canonicalize_hex_color", True)),
-            rngs=rngs,
-        )
-    if config.model.network == "boardlaw":
-        return BoardlawNet(
-            num_actions=num_actions,
-            observation_shape=observation_shape,
-            width=config.model.num_channels,
-            depth=config.model.num_layers,
-            dtype=compute_dtype,
-            rezero_kernel_init=config.model.rezero_kernel_init,
-            rngs=rngs,
-        )
-    if config.model.network == "boardlaw_dirichlet":
-        return BoardlawDirichletNet(
-            num_actions=num_actions,
-            observation_shape=observation_shape,
-            num_outcomes=config.env.resolved_num_outcomes(),
-            width=config.model.num_channels,
-            depth=config.model.num_layers,
-            dtype=compute_dtype,
-            dirichlet_concentration_clip=legacy_concentration_clip,
-            legacy_dirichlet_head_init=config.model.legacy_dirichlet_head_init,
-            dirichlet_concentration_floor=(
-                config.model.dirichlet_concentration_floor
-            ),
-            dirichlet_initial_concentration=(
-                config.model.dirichlet_initial_concentration
-            ),
-            dirichlet_head_parameterization=head_parameterization,
-            rezero_kernel_init=config.model.rezero_kernel_init,
-            rngs=rngs,
-        )
+def build_model(config: Config, *, num_actions: int, observation_shape: Sequence[int], rngs: nnx.Rngs) -> nnx.Module:
+    model, network, num_outcomes = config.model, config.model.network, config.env.resolved_num_outcomes()
+    head = model.dirichlet_head()
+    # The clip bounds the concentration only in the legacy parameterization; it is a training setting, so it is passed in.
+    dirichlet_concentration_clip = config.training.regularization.dirichlet_concentration_clip if head is not None and str(head.parameterization) == "legacy" else None
+    if network == Network.aznet:
+        return AZNet(model.aznet, num_actions, observation_shape, rngs)
+    if network == Network.aznet_dirichlet:
+        return AZDirichletNet(model.aznet_dirichlet, num_actions, observation_shape, num_outcomes=num_outcomes, dirichlet_concentration_clip=dirichlet_concentration_clip, rngs=rngs)
+    if network == Network.aznet_binned:
+        return AZBinnedNet(model.aznet_binned, num_actions, observation_shape, rngs)
+    if network == Network.aznet_kata_conv:
+        return AZKataConvBinnedNet(model.aznet_kata_conv, num_actions, observation_shape, rngs)
+    if network == Network.aznet_kata_transformer:
+        return AZKataTransformerBinnedNet(model.aznet_kata_transformer, num_actions, observation_shape, rngs)
+    if network == Network.aznet_inkling:
+        return AZInklingBinnedNet(model.aznet_inkling, num_actions, observation_shape, rngs)
+    if network == Network.boardlaw:
+        return BoardlawNet(model.boardlaw, num_actions, observation_shape, rngs)
+    if network == Network.boardlaw_dirichlet:
+        return BoardlawDirichletNet(model.boardlaw_dirichlet, num_actions, observation_shape, num_outcomes=num_outcomes, dirichlet_concentration_clip=dirichlet_concentration_clip, rngs=rngs)
     raise ValueError(f"unknown network: {config.model.network!r}")

@@ -4,13 +4,17 @@
 # Apply after a board config, for example:
 #   uv run scacchi-train --config-name hex6 +algorithm=gumbel
 #
-# Board size, rollout length, architecture width/depth, optimizer, training
-# budget, evaluation checkpoint, and logging remain inherited from hexN.yaml.
+# Board size, rollout length, optimizer, training budget, evaluation checkpoint,
+# and logging remain inherited from hexN.yaml. The network's own options are below.
 
 model:
   # The Gumbel backend consumes scalar values and rejects Dirichlet Q outputs.
   network: aznet
-  dirichlet_initial_concentration: null
+  aznet:
+    channels: 128
+    blocks: 6
+    resnet_v2: true
+    compute_dtype: bfloat16
 
 selfplay:
   action_commitment:

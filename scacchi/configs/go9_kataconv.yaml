@@ -17,11 +17,14 @@ env:
 
 model:
   network: aznet_kata_conv
-  num_channels: 128
-  num_layers: 6
-  compute_dtype: bfloat16
-  fp8_training: false
-  canonicalize_hex_color: false
+  aznet_kata_conv:
+    channels: 128
+    blocks: 6
+    compute_dtype: bfloat16
+    fp8_training: false
+    canonicalize_hex_color: false
+    bins:
+      count: 9
 
 selfplay:
   batch_size: 2048

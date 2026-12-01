@@ -4,7 +4,8 @@ defaults:
   - _self_
 
 model:
-  transformer_training_kernel: int8
+  aznet_kata_transformer:
+    training_kernel: int8
 
 selfplay:
   search:

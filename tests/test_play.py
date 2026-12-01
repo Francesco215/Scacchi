@@ -35,6 +35,7 @@ from scacchi.play_search import (
 from scacchi.types import (
     ActionCommitmentConfig,
     ActionCommitmentType,
+    BoardlawConfig,
     Config,
     DirichletThompsonSearchConfig,
     EnvConfig,
@@ -1224,11 +1225,7 @@ def test_make_selfplay_delegates_to_play_training_smoke():
     )
     config = Config(
         env=EnvConfig(id="tic_tac_toe", num_outcomes=3),
-        model=ModelConfig(
-            network=Network.boardlaw,
-            num_channels=8,
-            num_layers=1,
-        ),
+        model=ModelConfig(network=Network.boardlaw, boardlaw=BoardlawConfig(channels=8, blocks=1)),
         selfplay=SelfplayConfig(
             batch_size=2,
             max_num_steps=1,
@@ -1238,13 +1235,7 @@ def test_make_selfplay_delegates_to_play_training_smoke():
             ),
         ),
     )
-    model = BoardlawNet(
-        num_actions=env.num_actions,
-        observation_shape=env.observation_shape,
-        width=8,
-        depth=1,
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawNet(BoardlawConfig(channels=8, blocks=1), env.num_actions, env.observation_shape, nnx.Rngs(0))
 
     data = make_selfplay(env, config)(model, jax.random.PRNGKey(1))
 
@@ -1266,11 +1257,7 @@ def test_batch_parallel_selfplay_lowers_without_search_collectives():
     batch_size = max(device_count * 2, 2)
     config = Config(
         env=EnvConfig(id="tic_tac_toe", num_outcomes=3),
-        model=ModelConfig(
-            network=Network.boardlaw,
-            num_channels=8,
-            num_layers=1,
-        ),
+        model=ModelConfig(network=Network.boardlaw, boardlaw=BoardlawConfig(channels=8, blocks=1)),
         selfplay=SelfplayConfig(
             batch_size=batch_size,
             max_num_steps=1,
@@ -1283,13 +1270,7 @@ def test_batch_parallel_selfplay_lowers_without_search_collectives():
             ),
         ),
     )
-    model = BoardlawNet(
-        num_actions=env.num_actions,
-        observation_shape=env.observation_shape,
-        width=8,
-        depth=1,
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawNet(BoardlawConfig(channels=8, blocks=1), env.num_actions, env.observation_shape, nnx.Rngs(0))
     selfplay = make_selfplay(env, config, parallel=parallel)
 
     with jax.set_mesh(mesh):

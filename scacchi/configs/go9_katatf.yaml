@@ -11,16 +11,21 @@ defaults:
 
 model:
   network: aznet_kata_transformer
-  num_channels: 192
-  num_layers: 4
-  compute_dtype: bfloat16
-  fp8_training: false
-  canonicalize_hex_color: false
-  transformer_heads: 6
-  transformer_ffn_channels: 512
-  transformer_inner_blocks: 1
-  transformer_qk_norm: true
-  transformer_training_kernel: xla
+  aznet_kata_transformer:
+    channels: 192
+    blocks: 4
+    mid_channels: null
+    ffn_channels: 512
+    heads: 6
+    inner_blocks: 1
+    qk_norm: true
+    infer_chunk_size: 512
+    training_kernel: xla
+    compute_dtype: bfloat16
+    fp8_training: false
+    canonicalize_hex_color: false
+    bins:
+      count: 9
 
 selfplay:
   search:

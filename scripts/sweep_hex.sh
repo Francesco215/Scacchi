@@ -36,6 +36,8 @@ print(str(value).replace("_", ""))
 PY
 }
 SELFPLAY_BATCH_SIZE="$(read_yaml_int selfplay.batch_size)"
+# The network whose block the sweep sizes; it must be the one the run builds (model.network).
+NETWORK="${NETWORK:-aznet_dirichlet}"
 : "${SELFPLAY_BATCH_SIZE:?could not read selfplay.batch_size from ${CONFIG_PATH}}"
 
 # Widths and depths per board size — powers of two, capped by Table II.
@@ -118,8 +120,8 @@ for bs in "${BOARD_SIZES[@]}"; do
             echo "=== hex bs=${bs} width=${nc} depth=${nl} iters=${max_num_iters} (sample cap=${samples}) ==="
             uv run python -m scacchi.train \
                 env.board_size="${bs}" \
-                model.num_channels="${nc}" \
-                model.num_layers="${nl}" \
+                "model.${NETWORK}.channels=${nc}" \
+                "model.${NETWORK}.blocks=${nl}" \
                 selfplay.max_num_steps="${max_num_steps}" \
                 run.max_num_iters="${max_num_iters}" \
                 "${HYDRA_ARGS[@]}"

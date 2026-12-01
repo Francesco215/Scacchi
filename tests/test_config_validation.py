@@ -38,8 +38,8 @@ def test_numbered_hex_configs_use_uniform_network_architecture():
     config_dir = Path(__file__).parents[1] / "scacchi" / "configs"
     for path in sorted(config_dir.glob("hex[0-9]*.yaml")):
         config = _load_named_config(path.stem)
-        assert config.model.num_channels == 128, path.name
-        assert config.model.num_layers == 6, path.name
+        assert config.model.active().channels == 128, path.name
+        assert config.model.active().blocks == 6, path.name
 
 
 def test_config_yaml_loads_into_nested_runtime_config():
@@ -54,10 +54,10 @@ def test_config_yaml_loads_into_nested_runtime_config():
     assert config.env.board_size == 5
     assert config.env.num_outcomes == 3
     assert config.model.network == "aznet_dirichlet"
-    assert config.model.num_channels == 128
-    assert config.model.num_layers == 6
-    assert config.model.compute_dtype == "float32"
-    assert config.model.dirichlet_head_parameterization == "log_concentration"
+    assert config.model.aznet_dirichlet.channels == 128
+    assert config.model.aznet_dirichlet.blocks == 6
+    assert config.model.aznet_dirichlet.compute_dtype == "float32"
+    assert config.model.aznet_dirichlet.dirichlet_head.parameterization == "log_concentration"
     assert config.selfplay.batch_size == 2048
     assert config.selfplay.max_num_steps == 128
     assert config.selfplay.action_commitment.kind == "posterior_sample"
@@ -143,13 +143,13 @@ def test_hex5_uses_corrected_dirichlet_search_recipe():
     )
     assert config.eval.player_search.dirichlet_thompson.num_simulations == 32
     assert config.eval.player_search.dirichlet_thompson.max_depth == 32
-    assert config.model.compute_dtype == "bfloat16"
+    assert config.model.aznet_dirichlet.compute_dtype == "bfloat16"
     assert config.training.batch_size == 2048
     assert config.training.learning_rate == 2e-3
     assert config.training.losses.q_dir_kl_weight == 1.0
     assert config.training.losses.value_outcome_weight == 0.0
     assert config.training.losses.q_outcome_weight == 0.0
-    assert config.model.dirichlet_head_parameterization == "log_concentration"
+    assert config.model.aznet_dirichlet.dirichlet_head.parameterization == "log_concentration"
     assert config.training.regularization.dirichlet_concentration_clip == 8.0
     assert config.checkpointing.max_to_keep == 1
     assert config.checkpointing.save_interval_steps == 10
@@ -252,13 +252,9 @@ def test_legacy_dirichlet_constants_block_is_rejected():
         )
 
 
-def test_deprecated_categorical_epsilon_selects_legacy_head_compatibility():
+def test_deprecated_categorical_epsilon_is_ignored_with_a_warning():
     with pytest.warns(FutureWarning):
-        config = _config(
-            {"training": {"losses": {"categorical_epsilon": 0.01}}}
-        )
-
-    assert config.model.dirichlet_head_parameterization == "legacy"
+        _config({"training": {"losses": {"categorical_epsilon": 0.01}}})
 
 
 def test_full_categorical_dispersion_requires_finite_reference_concentration():
@@ -318,12 +314,7 @@ def test_direct_initial_concentration_must_be_finite_and_positive(
     with pytest.raises(ValueError, match="initial_concentration"):
         _config(
             {
-                "model": {
-                    "network": "boardlaw_dirichlet",
-                    "dirichlet_initial_concentration": (
-                        initial_concentration
-                    ),
-                }
+                "model": {"network": "boardlaw_dirichlet", "boardlaw_dirichlet": {"dirichlet_head": {"initial_concentration": initial_concentration}}}
             }
         )
 
@@ -332,11 +323,7 @@ def test_direct_log_head_rejects_a_concentration_floor():
     with pytest.raises(ValueError, match="incompatible"):
         _config(
             {
-                "model": {
-                    "network": "boardlaw_dirichlet",
-                    "dirichlet_head_parameterization": "log_concentration",
-                    "dirichlet_concentration_floor": 2.0,
-                }
+                "model": {"network": "boardlaw_dirichlet", "boardlaw_dirichlet": {"dirichlet_head": {"parameterization": "log_concentration", "concentration_floor": 2.0}}}
             }
         )
 
@@ -394,9 +381,9 @@ def test_hex7_uses_full_learned_concentration_head():
     config = _load_named_config("hex7")
 
     assert config.run.seed == 7104
-    assert config.model.dirichlet_head_parameterization == "log_concentration"
-    assert config.model.dirichlet_concentration_floor is None
-    assert config.model.dirichlet_initial_concentration == 2.1
+    assert config.model.aznet_dirichlet.dirichlet_head.parameterization == "log_concentration"
+    assert config.model.aznet_dirichlet.dirichlet_head.concentration_floor is None
+    assert config.model.aznet_dirichlet.dirichlet_head.initial_concentration == 2.1
     assert config.training.losses.dirichlet_loss_mode == "full"
     assert config.selfplay.search.dirichlet_thompson.num_simulations == 64
     assert (

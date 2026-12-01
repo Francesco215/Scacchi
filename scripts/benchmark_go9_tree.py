@@ -101,12 +101,13 @@ def main():
     device = jax.devices()[0]
     step = args.checkpoint.resolve()
     config = json.loads((step / 'meta' / 'metadata').read_text())['config']
-    if config['model']['compute_dtype'] != 'bfloat16' or config['model'].get('fp8_training'):
-        p.error('a BF16 checkpoint is required')
     env = make_env('go_9x9')
     model_cfg = load_config(OmegaConf.create({'model': config['model'], 'env': config['env'],
                                             'selfplay': {'search': {'kind': 'policy'}},
                                             'eval': {'player_search': {'kind': 'policy'}}}))
+    network = model_cfg.model.active()
+    if network.compute_dtype != 'bfloat16' or network.fp8_training:
+        p.error('a BF16 checkpoint is required')
     model = build_model(model_cfg, num_actions=env.num_actions, observation_shape=env.observation_shape, rngs=nnx.Rngs(0))
     with ocp.StandardCheckpointer() as manager:
         nnx.update(model, manager.restore(step / 'model', target=nnx.state(model)))

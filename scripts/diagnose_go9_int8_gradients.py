@@ -137,7 +137,7 @@ def main():
     ):
         config = load_config(compose(config_name="go9_katatf"))
     config.training.learning_rate = 5e-5
-    config.model.transformer_training_kernel = "int8"
+    config.model.aznet_kata_transformer.training_kernel = "int8"
     config.selfplay.search.binned_thompson.network_kernel = "int8"
     env = make_env(config.env.id, config.env.board_size)
     model, optimizer = model_and_optimizer(config, env)

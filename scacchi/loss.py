@@ -770,7 +770,8 @@ def _head_concentration_metrics(
     concentration = _masked_mean(mass, mask)
     zero = jnp.zeros_like(concentration)
     floor_fraction = clip_fraction = dirichlet_clip_fraction = reference_fraction = zero
-    floor = config.model.dirichlet_concentration_floor
+    dirichlet_head = config.model.dirichlet_head()
+    floor = None if dirichlet_head is None else dirichlet_head.concentration_floor
     clip = config.training.regularization.dirichlet_concentration_clip
     if floor is not None:
         threshold = jnp.asarray(float(floor) + max(1e-3, 0.01 * float(floor)), dtype=count_dtype)
@@ -778,7 +779,7 @@ def _head_concentration_metrics(
     if clip is not None:
         threshold = jnp.asarray(float(clip) - 0.01 * float(clip), dtype=count_dtype)
         reference_fraction = _masked_mean((mass >= threshold).astype(mass.dtype), categorical)
-        if str(config.model.dirichlet_head_parameterization) == "legacy":
+        if dirichlet_head is not None and str(dirichlet_head.parameterization) == "legacy":
             clip_range = float(clip) if floor is None else float(clip) - float(floor)
             threshold = jnp.asarray(float(clip) - 0.01 * clip_range, dtype=count_dtype)
             at_clip = (mass >= threshold).astype(mass.dtype)
@@ -830,6 +831,7 @@ def _native_binned_loss(target, probs, kind, outcome, weight):
 
 def all_losses(logits: jax.Array, alpha_v: jax.Array, alpha_q: jax.Array, data: Sample, config, *, bin_support: jax.Array | None = None) -> tuple[jax.Array, TrainMetrics]:
     """Every loss term and training metric for one minibatch: the policy, and V and Q as Dirichlet or binned beliefs."""
+    dirichlet_head = config.model.dirichlet_head()
     native_fields = _native_target_fields(data, data.beta_Q_target, data.beta_V_target)
     policy_loss_mask = _mask_or(data.policy_loss_mask, data.value_mask)
     value_loss_mask = _mask_or(data.value_loss_mask, data.value_mask)
@@ -949,7 +951,7 @@ def all_losses(logits: jax.Array, alpha_v: jax.Array, alpha_q: jax.Array, data: 
         value_outcome_loss=value_outcome_loss,
         q_outcome_loss=q_outcome_loss,
         dirichlet_concentration_histogram_counts=jnp.stack(histograms, axis=0) if histograms else jnp.zeros((len(CONCENTRATION_HISTOGRAM_SERIES), CONCENTRATION_HISTOGRAM_NUM_BINS), dtype=count_dtype),
-        dirichlet_head_is_legacy=jnp.asarray(str(config.model.dirichlet_head_parameterization) == "legacy", dtype=count_dtype),
+        dirichlet_head_is_legacy=jnp.asarray(dirichlet_head is not None and str(dirichlet_head.parameterization) == "legacy", dtype=count_dtype),
         **concentration_metrics,
         **belief_metrics,
         q_supervised_actions_per_row=q_supervised_actions_per_row,

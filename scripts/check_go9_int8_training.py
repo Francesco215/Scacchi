@@ -190,14 +190,14 @@ def main():
     ):
         config = load_config(compose(config_name="go9_katatf"))
     config.training.learning_rate = 5e-5
-    config.model.transformer_training_kernel = "fused_bf16"
+    config.model.aznet_kata_transformer.training_kernel = "fused_bf16"
     config.selfplay.search.binned_thompson.network_kernel = "int8"
     env = make_env(config.env.id, config.env.board_size)
     ref_model, ref_opt = model_and_optimizer(config, env)
     checkpoint = args.checkpoint.resolve()
     restore(checkpoint, ref_model, ref_opt)
     signed_config = copy.deepcopy(config)
-    signed_config.model.transformer_training_kernel = args.candidate
+    signed_config.model.aznet_kata_transformer.training_kernel = args.candidate
     candidate, cand_opt = model_and_optimizer(signed_config, env)
     nnx.update(candidate, nnx.state(ref_model))
     nnx.update(cand_opt, nnx.state(ref_opt))

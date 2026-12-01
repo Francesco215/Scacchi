@@ -11,8 +11,9 @@ env:
   board_size: 11
 
 model:
-  num_channels: 128
-  num_layers: 6
+  aznet_dirichlet:
+    channels: 128
+    blocks: 6
 
 selfplay:
   max_num_steps: 121

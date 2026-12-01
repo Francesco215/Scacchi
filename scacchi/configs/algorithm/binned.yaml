@@ -3,9 +3,15 @@
 # Compose with a board recipe: --config-name hex6 +algorithm=binned
 model:
   network: aznet_binned
-  bins:
-    # Odd number of evenly spaced atoms on [0, 1], including 0, 0.5 and 1.
-    count: 9
+  aznet_binned:
+    channels: 128
+    blocks: 6
+    resnet_v2: true
+    compute_dtype: bfloat16
+    fp8_training: false
+    bins:
+      # Odd number of evenly spaced atoms on [0, 1], including 0, 0.5 and 1.
+      count: 9
 
 selfplay:
   search:

@@ -22,6 +22,7 @@ from scacchi.pipeline import _muon_weight_dimension_numbers, build_optimizer
 from scacchi.play import _selfplay_step_frame
 from scacchi.play_search import make_search_player
 from scacchi.types import (
+    AZBinnedNetConfig,
     ActionCommitmentConfig,
     ActionCommitmentType,
     BinConfig,
@@ -29,6 +30,9 @@ from scacchi.types import (
     Config,
     EnvConfig,
     EvalConfig,
+    InklingConfig,
+    KataConvConfig,
+    KataTransformerConfig,
     ModelConfig,
     Network,
     SearchConfig,
@@ -69,56 +73,12 @@ def _make_hex_obs_pair(size: int = 8, batch: int = 8):
 def test_kata_models_param_parity_and_d2_color_equivariance():
     env = make_env("hex", 8)
     bins = BinConfig(count=9)
-    base = AZBinnedNet(
-        env.num_actions, env.observation_shape, num_channels=128, num_blocks=6, dtype=jnp.bfloat16, bins=bins, rngs=nnx.Rngs(0)
-    )
-    kconv = AZKataConvBinnedNet(
-        env.num_actions, env.observation_shape, num_channels=128, num_blocks=6, dtype=jnp.bfloat16, bins=bins, rngs=nnx.Rngs(1)
-    )
-    ktf_nbt = AZKataTransformerBinnedNet(
-        env.num_actions,
-        env.observation_shape,
-        num_channels=256,
-        num_blocks=4,
-        mid_channels=128,
-        ffn_channels=320,
-        num_heads=4,
-        inner_blocks=2,
-        qk_norm=True,
-        dtype=jnp.bfloat16,
-        bins=bins,
-        rngs=nnx.Rngs(2),
-    )
-    ktf_flat = AZKataTransformerBinnedNet(
-        env.num_actions,
-        env.observation_shape,
-        num_channels=192,
-        num_blocks=4,
-        mid_channels=192,
-        ffn_channels=512,
-        num_heads=6,
-        inner_blocks=1,
-        qk_norm=True,
-        infer_chunk_size=4,
-        dtype=jnp.bfloat16,
-        bins=bins,
-        rngs=nnx.Rngs(3),
-    )
-    inkling = AZInklingBinnedNet(
-        env.num_actions,
-        env.observation_shape,
-        num_channels=192,
-        num_blocks=6,
-        layers_per_block=2,
-        passes=1,
-        ffn_channels=256,
-        num_heads=6,
-        kv_heads=2,
-        infer_chunk_size=4,
-        dtype=jnp.bfloat16,
-        bins=bins,
-        rngs=nnx.Rngs(4),
-    )
+    actions, shape = env.num_actions, env.observation_shape
+    base = AZBinnedNet(AZBinnedNetConfig(channels=128, blocks=6, compute_dtype="bfloat16", bins=bins), actions, shape, nnx.Rngs(0))
+    kconv = AZKataConvBinnedNet(KataConvConfig(channels=128, blocks=6, compute_dtype="bfloat16", bins=bins), actions, shape, nnx.Rngs(1))
+    ktf_nbt = AZKataTransformerBinnedNet(KataTransformerConfig(channels=256, blocks=4, mid_channels=128, ffn_channels=320, heads=4, inner_blocks=2, qk_norm=True, compute_dtype="bfloat16", bins=bins), actions, shape, nnx.Rngs(2))
+    ktf_flat = AZKataTransformerBinnedNet(KataTransformerConfig(channels=192, blocks=4, mid_channels=192, ffn_channels=512, heads=6, inner_blocks=1, qk_norm=True, infer_chunk_size=4, compute_dtype="bfloat16", bins=bins), actions, shape, nnx.Rngs(3))
+    inkling = AZInklingBinnedNet(InklingConfig(channels=192, blocks=6, layers_per_block=2, passes=1, ffn_channels=256, heads=6, kv_heads=2, infer_chunk_size=4, compute_dtype="bfloat16", bins=bins), actions, shape, nnx.Rngs(4))
 
     p_base = _param_count(base)
     for m in (kconv, ktf_nbt, ktf_flat, inkling):
@@ -161,35 +121,9 @@ def test_kata_models_param_parity_and_d2_color_equivariance():
 def test_muon_dimension_numbers_skip_rope_and_norm_scales():
     env = make_env("hex", 8)
     for model in (
-        AZKataConvBinnedNet(
-            env.num_actions, env.observation_shape, num_channels=128, num_blocks=2, bins=BinConfig(count=9), rngs=nnx.Rngs(0)
-        ),
-        AZKataTransformerBinnedNet(
-            env.num_actions,
-            env.observation_shape,
-            num_channels=192,
-            num_blocks=2,
-            mid_channels=192,
-            ffn_channels=512,
-            num_heads=6,
-            inner_blocks=1,
-            qk_norm=True,
-            bins=BinConfig(count=9),
-            rngs=nnx.Rngs(0),
-        ),
-        AZInklingBinnedNet(
-            env.num_actions,
-            env.observation_shape,
-            num_channels=192,
-            layers_per_block=1,
-            passes=2,
-            ffn_channels=384,
-            num_heads=6,
-            kv_heads=2,
-            gate_rank=32,
-            bins=BinConfig(count=9),
-            rngs=nnx.Rngs(0),
-        ),
+        AZKataConvBinnedNet(KataConvConfig(channels=128, blocks=2, bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(0)),
+        AZKataTransformerBinnedNet(KataTransformerConfig(channels=192, blocks=2, mid_channels=192, ffn_channels=512, heads=6, inner_blocks=1, qk_norm=True, bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(0)),
+        AZInklingBinnedNet(InklingConfig(channels=192, blocks=6, layers_per_block=1, passes=2, ffn_channels=384, heads=6, kv_heads=2, gate_rank=32, bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(0)),
     ):
         params = nnx.state(model, nnx.Param)
         dims = _muon_weight_dimension_numbers(params)
@@ -230,16 +164,9 @@ def test_kata_models_train_step_odd_and_even_boards():
             env=EnvConfig(id="hex", board_size=board_size, num_outcomes=2),
             model=ModelConfig(
                 network=net_kind,
-                num_channels=ch,
-                num_layers=layers,
-                transformer_mid_channels=ch if inner == 1 else ch // 2,
-                transformer_ffn_channels=ch * 2,
-                transformer_heads=heads,
-                transformer_inner_blocks=inner,
-                transformer_qk_norm=True,
-                transformer_infer_chunk_size=4,
-                compute_dtype="bfloat16",
-                bins=BinConfig(count=9),
+                aznet_kata_conv=KataConvConfig(channels=ch, blocks=layers, compute_dtype="bfloat16", bins=BinConfig(count=9)),
+                aznet_kata_transformer=KataTransformerConfig(channels=ch, blocks=layers, mid_channels=ch if inner == 1 else ch // 2, ffn_channels=ch * 2, heads=heads, inner_blocks=inner, qk_norm=True, infer_chunk_size=4, compute_dtype="bfloat16", bins=BinConfig(count=9)),
+                aznet_inkling=InklingConfig(channels=ch, blocks=layers, ffn_channels=ch * 2, heads=heads, infer_chunk_size=4, compute_dtype="bfloat16", bins=BinConfig(count=9)),
             ),
             selfplay=SelfplayConfig(
                 batch_size=8,

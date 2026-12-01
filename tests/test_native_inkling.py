@@ -27,6 +27,7 @@ from scacchi.types import (
     BinConfig,
     BinnedFastSearchConfig,
     BinnedThompsonSearchConfig,
+    InklingConfig,
     SearchConfig,
     SearchKind,
 )
@@ -47,22 +48,8 @@ needs_kernel = pytest.mark.skipif(not _kernel_available(), reason="needs a CUDA 
 
 def _make_inkling(side: int, *, num_blocks: int = 4, ffn: int = 512, seed: int = 0, fp8: bool = False):
     env = make_env("hex", side)
-    model = AZInklingBinnedNet(
-        env.num_actions,
-        env.observation_shape,
-        num_channels=192,
-        num_blocks=num_blocks,
-        layers_per_block=2,
-        passes=1,
-        ffn_channels=ffn,
-        num_heads=6,
-        kv_heads=2,
-        bins=BinConfig(count=9),
-        dtype=jnp.bfloat16,
-        fp8_training=fp8,
-        canonicalize_hex_color=True,
-        rngs=nnx.Rngs(seed),
-    )
+    config = InklingConfig(channels=192, blocks=num_blocks, layers_per_block=2, passes=1, ffn_channels=ffn, heads=6, kv_heads=2, bins=BinConfig(count=9), compute_dtype="bfloat16", fp8_training=fp8, canonicalize_hex_color=True)
+    model = AZInklingBinnedNet(config, env.num_actions, env.observation_shape, nnx.Rngs(seed))
     # Perturb zero-init heads so logits, V, and Q are non-trivial.
     k = jax.random.PRNGKey(seed + 101)
     model.policy_q_head.policy_conv.kernel[...] = (

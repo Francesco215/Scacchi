@@ -240,11 +240,11 @@ def test_fused_attention_rejects_other_shapes():
 
 
 def test_fused_kernel_option_requires_the_flat_go_trunk():
-    from scacchi.types import ModelConfig
+    from scacchi.types import KataTransformerConfig
 
-    assert ModelConfig(network="aznet_kata_transformer", transformer_training_kernel="int8_fused")
-    with pytest.raises(ValueError, match="Unknown model.transformer_training_kernel"):
-        ModelConfig(network="aznet_kata_transformer", transformer_training_kernel="int8_fuse")
+    assert KataTransformerConfig(training_kernel="int8_fused")
+    with pytest.raises(ValueError, match="'int8_fuse' is not a valid KataTransformerTrainingKernel"):
+        KataTransformerConfig(training_kernel="int8_fuse")
 
 
 # ---- Inference: the board-resident trunk kernel and the evaluator built on it -------------------------------
@@ -253,14 +253,11 @@ def _hex_model(side, *, blocks=2, ffn=256, seed=0, canonicalize=True, game="hex"
 
     from scacchi.envs import make_env
     from scacchi.network import AZKataTransformerBinnedNet
-    from scacchi.types import BinConfig
+    from scacchi.types import BinConfig, KataTransformerConfig
 
     env = make_env("hex", side) if game == "hex" else make_env(game, None)
-    model = AZKataTransformerBinnedNet(
-        actions or env.num_actions, env.observation_shape, num_channels=C, num_blocks=blocks, ffn_channels=ffn, num_heads=6,
-        inner_blocks=1, qk_norm=True, bins=BinConfig(count=9), dtype=jnp.bfloat16, canonicalize_hex_color=canonicalize,
-        rngs=nnx.Rngs(seed),
-    )
+    config = KataTransformerConfig(channels=C, blocks=blocks, ffn_channels=ffn, heads=6, inner_blocks=1, qk_norm=True, bins=BinConfig(count=9), compute_dtype="bfloat16", canonicalize_hex_color=canonicalize)
+    model = AZKataTransformerBinnedNet(config, actions or env.num_actions, env.observation_shape, nnx.Rngs(seed))
     key = jax.random.PRNGKey(seed + 101)
     head = model.policy_q_head
     zero_init = [head.policy_conv, head.q_conv, model.value_head.out]

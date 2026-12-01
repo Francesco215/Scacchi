@@ -47,7 +47,7 @@ def main():
     with initialize_config_dir(config_dir=str(Path(__file__).resolve().parents[1] / "scacchi/configs"),
                                version_base=None):
         config = load_config(compose(config_name="go9_katatf"))
-    config.model.transformer_training_kernel = args.training
+    config.model.aznet_kata_transformer.training_kernel = args.training
     config.selfplay.search.binned_thompson.network_kernel = args.inference
     config.training.learning_rate = 5e-5  # rtvl2seo
     config.training.max_updates_per_iter = args.updates

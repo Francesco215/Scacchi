@@ -54,8 +54,8 @@ def test_binned_recipe_initializes_uniform_density_in_value_and_every_action(dty
     config_dir = Path(__file__).parents[1] / "scacchi" / "configs"
     with initialize_config_dir(config_dir=str(config_dir), version_base=None):
         recipe = compose(config_name="hex3", overrides=[
-            "+algorithm=binned", "model.num_channels=8", "model.num_layers=1",
-            f"model.compute_dtype={dtype}", f"model.bins.count={count}",
+            "+algorithm=binned", "model.aznet_binned.channels=8", "model.aznet_binned.blocks=1",
+            f"model.aznet_binned.compute_dtype={dtype}", f"model.aznet_binned.bins.count={count}",
         ])
     observations = jax.random.normal(jax.random.key(42), (2, 3, 3, 4))
     model = build_model(load_config(recipe), num_actions=9, observation_shape=(3, 3, 4), rngs=nnx.Rngs(0))

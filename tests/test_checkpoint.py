@@ -9,46 +9,7 @@ import pytest
 
 from scacchi import checkpoint
 from scacchi.network import BoardlawDirichletNet
-from scacchi.types import CheckpointingConfig, Config, RunConfig
-
-
-def test_legacy_flat_checkpoint_config_loads_for_solved_baselines() -> None:
-    config = checkpoint._load_checkpoint_config(
-        {
-            "env_id": "hex",
-            "board_size": 5,
-            "seed": 0,
-            "max_num_iters": 300,
-            "network": "boardlaw",
-            "num_channels": 512,
-            "num_layers": 8,
-            "resnet_v2": True,
-            "selfplay_batch_size": 1024,
-            "num_simulations": 32,
-            "max_num_steps": 256,
-            "training_batch_size": 4096,
-            "learning_rate": 1e-3,
-            "log_interval": 1,
-            "eval_interval": 0,
-            "eval_batch_size": 64,
-            "wandb_enabled": True,
-            "wandb_project": "scacchi-az",
-            "ckpt_max_to_keep": 3,
-            "ckpt_save_interval_steps": 50,
-            # Removed MoHex fields in the real baseline metadata are ignored.
-            "mohex_max_memory": 207108864,
-        }
-    )
-
-    assert config.env.id == "hex"
-    assert config.env.board_size == 5
-    assert config.model.network == "boardlaw"
-    assert config.model.num_channels == 512
-    assert config.model.num_layers == 8
-    assert config.selfplay.search.kind == "gumbel"
-    assert config.selfplay.search.gumbel.num_simulations == 32
-    assert config.eval.interval == 0
-    assert config.eval.batch_size == 64
+from scacchi.types import BoardlawDirichletConfig, CheckpointingConfig, Config, RunConfig
 
 
 def test_network_fields_drop_the_run_settings_that_do_not_describe_the_network() -> None:
@@ -56,7 +17,7 @@ def test_network_fields_drop_the_run_settings_that_do_not_describe_the_network()
     stored = {
         "run": {"seed": 3},
         "env": {"id": "hex", "board_size": 10, "num_outcomes": 2},
-        "model": {"network": "aznet_binned", "num_channels": 64, "num_layers": 4, "bins": {"count": 11}},
+        "model": {"network": "aznet_binned", "aznet_binned": {"channels": 64, "blocks": 4, "bins": {"count": 11}}},
         "selfplay": {"search": {"kind": "binned_thompson", "binned_thompson": {"no_longer_an_option": 1}}},
         "eval": {"player_search": {"kind": "binned_thompson"}},
         "training": {
@@ -69,13 +30,11 @@ def test_network_fields_drop_the_run_settings_that_do_not_describe_the_network()
 
     config = checkpoint._load_checkpoint_config(checkpoint._network_fields(stored))
 
-    assert (config.model.network, config.model.num_channels, config.model.num_layers) == ("aznet_binned", 64, 4)
-    assert config.model.bins.count == 11
+    assert (config.model.network, config.model.aznet_binned.channels, config.model.aznet_binned.blocks) == ("aznet_binned", 64, 4)
+    assert config.model.aznet_binned.bins.count == 11
     assert (config.env.board_size, config.env.resolved_num_outcomes()) == (10, 2)
     assert config.training.regularization.dirichlet_concentration_clip == 5.0
     assert config.selfplay.search.kind == config.eval.player_search.kind == "binned_thompson"
-    flat = {"env_id": "hex", "board_size": 8, "network": "aznet_dirichlet"}
-    assert checkpoint._network_fields(flat) is flat
 
 
 def test_nested_checkpoint_migrates_legacy_search_blocks_to_total_simulations() -> None:
@@ -102,7 +61,6 @@ def test_nested_checkpoint_migrates_legacy_search_blocks_to_total_simulations() 
     )
 
     search = config.selfplay.search.dirichlet_thompson
-    assert config.model.dirichlet_head_parameterization == "legacy"
     assert search.num_simulations == 64
     assert search.max_depth == 64
     assert search.posterior_update.kind == "numerical"
@@ -115,29 +73,8 @@ def test_nested_checkpoint_migrates_legacy_search_blocks_to_total_simulations() 
     assert search.posterior_update.numerical.half_width == 11
 
 
-def test_nested_checkpoint_preserves_explicit_log_concentration_marker() -> None:
-    config = checkpoint._load_checkpoint_config(
-        {
-            "env": {"num_outcomes": 2},
-            "model": {
-                "network": "boardlaw_dirichlet",
-                "dirichlet_head_parameterization": "log_concentration",
-                "dirichlet_initial_concentration": 3.0,
-            },
-        }
-    )
-
-    assert config.model.dirichlet_head_parameterization == "log_concentration"
-
-
 def test_restore_rejects_legacy_state_for_direct_log_head() -> None:
-    model = BoardlawDirichletNet(
-        num_actions=2,
-        observation_shape=(1, 1, 1),
-        width=4,
-        depth=1,
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawDirichletNet(BoardlawDirichletConfig(channels=4, blocks=1), 2, (1, 1, 1), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
     optimizer = nnx.Optimizer(
         model,
         optax.sgd(0.1),
@@ -160,7 +97,7 @@ def test_restore_rejects_legacy_state_for_direct_log_head() -> None:
                 "meta": {
                     "config": {
                         "env": {"id": "hex", "num_outcomes": 2},
-                        "model": {"network": "boardlaw_dirichlet"},
+                        "model": {"network": "boardlaw_dirichlet", "boardlaw_dirichlet": {"dirichlet_head": {"parameterization": "legacy"}}},
                     },
                     "hours": 0.0,
                     "frames": 0,

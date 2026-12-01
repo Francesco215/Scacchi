@@ -13,7 +13,7 @@ import pytest
 
 from scacchi.envs import make_env
 from scacchi.network import AZBinnedNet
-from scacchi.types import BinConfig, BinnedThompsonSearchConfig
+from scacchi.types import AZBinnedNetConfig, BinConfig, BinnedThompsonSearchConfig
 
 
 def _kernel_available():
@@ -32,8 +32,7 @@ needs_kernel = pytest.mark.skipif(not _kernel_available(), reason="needs a CUDA 
 
 
 def _model(env, seed):
-    model = AZBinnedNet(env.num_actions, env.observation_shape, num_channels=128, num_blocks=6,
-                        dtype=jnp.bfloat16, bins=BinConfig(count=9), rngs=nnx.Rngs(seed))
+    model = AZBinnedNet(AZBinnedNetConfig(channels=128, blocks=6, compute_dtype="bfloat16", bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(seed))
     state = nnx.state(model, nnx.Param)
     leaves, treedef = jax.tree.flatten(state)
     keys = jax.random.split(jax.random.PRNGKey(seed), len(leaves))

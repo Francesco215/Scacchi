@@ -1,6 +1,6 @@
 """In-graph fwd+bwd time of the FFN and attention sublayers of the Go9 KataTransformer at 1,024 boards.
 
-Run from the repo root with PYTHONPATH=. ; --training selects the model's transformer_training_kernel.
+Run from the repo root with PYTHONPATH=. ; --training selects model.aznet_kata_transformer.training_kernel.
 """
 import argparse
 import time
@@ -24,7 +24,7 @@ def main():
     args = parser.parse_args()
     with initialize_config_dir(config_dir=str(Path(__file__).resolve().parents[1] / "scacchi/configs"), version_base=None):
         config = load_config(compose(config_name="go9_katatf"))
-    config.model.transformer_training_kernel = args.training
+    config.model.aznet_kata_transformer.training_kernel = args.training
     env = make_env(config.env.id, config.env.board_size)
     model = build_model(config, num_actions=env.num_actions, observation_shape=env.observation_shape, rngs=nnx.Rngs(0))
     graphdef, state = nnx.split(model)

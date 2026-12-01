@@ -457,7 +457,7 @@ def test_new_config_serialization_contains_only_q_supervision_schema():
     assert "q_dir_kl_reduction" not in losses
 
 
-def test_nested_and_flat_checkpoint_metadata_migrate_q_supervision():
+def test_checkpoint_metadata_migrates_q_supervision():
     with pytest.warns(FutureWarning, match="deprecated"):
         nested = checkpoint._load_checkpoint_config(
             {
@@ -470,26 +470,10 @@ def test_nested_and_flat_checkpoint_metadata_migrate_q_supervision():
                 },
             }
         )
-    with pytest.warns(FutureWarning, match="deprecated"):
-        flat = checkpoint._load_checkpoint_config(
-            {
-                "env_id": "hex",
-                "q_loss_weight_mode": "policy",
-                "q_dir_kl_reduction": "weighted",
-            }
-        )
 
     assert (
         nested.training.losses.q_supervision.reduction
         == "mean_over_selected_state_action_pairs"
-    )
-    assert (
-        flat.training.losses.q_supervision.action_set
-        == "positive_posterior_policy_or_solved"
-    )
-    assert (
-        flat.training.losses.q_supervision.reduction
-        == "legacy_normalized_source_weighted_mean"
     )
 
 

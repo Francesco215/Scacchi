@@ -8,15 +8,17 @@ env:
   num_outcomes: 2
 
 model:
-  num_channels: 128
-  num_layers: 6
   network: aznet_dirichlet
-  compute_dtype: bfloat16
-  resnet_v2: true
-  dirichlet_head_parameterization: log_concentration
-  dirichlet_initial_concentration: 3.1
-  legacy_dirichlet_head_init: false
-  rezero_kernel_init: variance_scaling
+  aznet_dirichlet:
+    channels: 128
+    blocks: 6
+    resnet_v2: true
+    compute_dtype: bfloat16
+    fp8_training: false
+    dirichlet_head:
+      parameterization: log_concentration
+      concentration_floor: null
+      initial_concentration: 3.1
 
 selfplay:
   batch_size: 4096
@@ -108,7 +110,6 @@ eval:
 
 logging:
   interval: 1
-  # Optional local copy of the scalar metrics, one JSON object per step.
   jsonl_path: null
   wandb:
     enabled: true

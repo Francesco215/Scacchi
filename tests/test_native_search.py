@@ -21,7 +21,7 @@ from scacchi.dirichlet_q_search import make_dirichlet_expand_fn, terminal_outcom
 from scacchi.envs import make_env
 from scacchi.network import AZBinnedNet
 from scacchi.play_search import make_evaluator
-from scacchi.types import BinConfig
+from scacchi.types import AZBinnedNetConfig, BinConfig
 
 FIELDS = [
     "parents", "children_index", "node_to_play", "node_categorical_outcome", "node_payload",
@@ -47,8 +47,7 @@ needs_kernel = pytest.mark.skipif(not _kernel_available(), reason="needs a CUDA 
 
 def _model(env, seed):
     """A small binned network with random (not zero) output layers, so beliefs differ."""
-    model = AZBinnedNet(env.num_actions, env.observation_shape, num_channels=16, num_blocks=1,
-                        dtype=jnp.bfloat16, bins=BinConfig(count=9), rngs=nnx.Rngs(seed))
+    model = AZBinnedNet(AZBinnedNetConfig(channels=16, blocks=1, compute_dtype="bfloat16", bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(seed))
     state = nnx.state(model, nnx.Param)
     leaves, treedef = jax.tree.flatten(state)
     keys = jax.random.split(jax.random.PRNGKey(seed), len(leaves))
@@ -157,8 +156,7 @@ def test_cohorts_match_with_native_network():
     from scacchi.native_binned.search import fused_search
 
     env = make_env("hex", 7)
-    model = AZBinnedNet(env.num_actions, env.observation_shape, num_channels=128, num_blocks=6,
-                        dtype=jnp.bfloat16, bins=BinConfig(count=9), rngs=nnx.Rngs(3))
+    model = AZBinnedNet(AZBinnedNetConfig(channels=128, blocks=6, compute_dtype="bfloat16", bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(3))
     state = nnx.state(model, nnx.Param)
     leaves, treedef = jax.tree.flatten(state)
     keys = jax.random.split(jax.random.PRNGKey(3), len(leaves))

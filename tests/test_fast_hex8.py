@@ -17,7 +17,7 @@ from scacchi.native_binned.search import empty_fast_tree_carry, fused_fast_searc
 from scacchi.network import AZBinnedNet, _fp8_conv3x3
 from scacchi.pipeline import _apply_hex_rot180, build_optimizer
 from scacchi.play import PlayerOutput, _init_dephased_env_state, play_eval
-from scacchi.types import BinConfig, Config, EnvConfig, ModelConfig, Network, SelfplayConfig, TrainingConfig
+from scacchi.types import AZBinnedNetConfig, BinConfig, Config, EnvConfig, ModelConfig, Network, SelfplayConfig, TrainingConfig
 
 
 def _kernel_available() -> bool:
@@ -115,15 +115,7 @@ def test_dephased_env_init_spreads_step_counts():
 @needs_kernel
 def test_fused_fast_search_subtree_reuse_and_cache():
     env = make_env("hex", 5)
-    model = AZBinnedNet(
-        env.num_actions,
-        env.observation_shape,
-        num_channels=128,
-        num_blocks=6,
-        dtype=jnp.bfloat16,
-        bins=BinConfig(count=9),
-        rngs=nnx.Rngs(2),
-    )
+    model = AZBinnedNet(AZBinnedNetConfig(channels=128, blocks=6, compute_dtype="bfloat16", bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(2))
     packed = pack(model, "int8")
     pts = jnp.asarray(binned.support(model.bins), dtype=jnp.float32)
     batch = 32

@@ -15,7 +15,12 @@ from scacchi.network import (
 )
 from scacchi.dirichlet_mctx.outcomes import outcome_mean, outcome_utility
 from scacchi.types import (
+    AZDirichletNetConfig,
+    AZNetConfig,
+    BoardlawConfig,
+    BoardlawDirichletConfig,
     Config,
+    DirichletHeadConfig,
     EnvConfig,
     ModelConfig,
     Network,
@@ -87,14 +92,7 @@ def test_legacy_parameterization_preserves_bounded_checkpoint_semantics():
 
 
 def test_boardlaw_dirichlet_net_shapes_and_positive_alphas():
-    model = BoardlawDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=2,
-        width=16,
-        depth=2,
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawDirichletNet(BoardlawDirichletConfig(channels=16, blocks=2), 10, (3, 3, 4), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
     obs = jnp.zeros((4, 3, 3, 4))
 
     logits, alpha_v, alpha_q = model(obs, train=False)
@@ -109,14 +107,7 @@ def test_boardlaw_dirichlet_net_shapes_and_positive_alphas():
 
 
 def test_boardlaw_dirichlet_heads_initialize_near_uniform_dumb_prior():
-    model = BoardlawDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=3,
-        width=16,
-        depth=2,
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawDirichletNet(BoardlawDirichletConfig(channels=16, blocks=2), 10, (3, 3, 4), num_outcomes=3, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
     obs = jnp.ones((4, 3, 3, 4))
 
     logits, alpha_v, alpha_q = model(obs, train=False)
@@ -130,16 +121,7 @@ def test_boardlaw_dirichlet_heads_initialize_near_uniform_dumb_prior():
 
 
 def test_boardlaw_dirichlet_heads_accept_trainable_initial_concentration():
-    model = BoardlawDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=2,
-        width=16,
-        depth=2,
-        dirichlet_concentration_clip=8.0,
-        dirichlet_initial_concentration=32.0,
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawDirichletNet(BoardlawDirichletConfig(channels=16, blocks=2, dirichlet_head=DirichletHeadConfig(initial_concentration=32.0)), 10, (3, 3, 4), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
     obs = jnp.ones((4, 3, 3, 4))
 
     _, alpha_v, alpha_q = model(obs, train=False)
@@ -168,17 +150,7 @@ def test_direct_concentration_keeps_recovery_gradient_below_dumb_prior():
 
 
 def test_boardlaw_legacy_head_accepts_configurable_concentration_floor():
-    model = BoardlawDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=2,
-        width=16,
-        depth=2,
-        dirichlet_concentration_clip=100.0,
-        dirichlet_concentration_floor=32.0,
-        dirichlet_head_parameterization="legacy",
-        rngs=nnx.Rngs(0),
-    )
+    model = BoardlawDirichletNet(BoardlawDirichletConfig(channels=16, blocks=2, dirichlet_head=DirichletHeadConfig(parameterization="legacy", concentration_floor=32.0)), 10, (3, 3, 4), num_outcomes=2, dirichlet_concentration_clip=100.0, rngs=nnx.Rngs(0))
     obs = jnp.ones((4, 3, 3, 4))
 
     _, alpha_v, alpha_q = model(obs, train=False)
@@ -191,14 +163,7 @@ def test_boardlaw_legacy_head_accepts_configurable_concentration_floor():
 
 
 def test_az_dirichlet_net_shapes_and_unit_alphas():
-    model = AZDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=3,
-        num_channels=8,
-        num_blocks=1,
-        rngs=nnx.Rngs(0),
-    )
+    model = AZDirichletNet(AZDirichletNetConfig(channels=8, blocks=1), 10, (3, 3, 4), num_outcomes=3, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
     obs = jnp.ones((2, 3, 3, 4))
 
     logits, alpha_v, alpha_q = model(obs, train=False)
@@ -212,15 +177,7 @@ def test_az_dirichlet_net_shapes_and_unit_alphas():
 
 
 def test_az_dirichlet_heads_honor_direct_initial_concentration():
-    model = AZDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=2,
-        num_channels=8,
-        num_blocks=1,
-        dirichlet_initial_concentration=3.1,
-        rngs=nnx.Rngs(0),
-    )
+    model = AZDirichletNet(AZDirichletNetConfig(channels=8, blocks=1, dirichlet_head=DirichletHeadConfig(initial_concentration=3.1)), 10, (3, 3, 4), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
     obs = jnp.ones((2, 3, 3, 4))
 
     _, alpha_v, alpha_q = model(obs, train=False)
@@ -234,14 +191,7 @@ def test_az_dirichlet_heads_honor_direct_initial_concentration():
 
 
 def test_az_dirichlet_q_heads_use_az_style_flattened_board_hidden_layer():
-    model = AZDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=3,
-        num_channels=8,
-        num_blocks=1,
-        rngs=nnx.Rngs(0),
-    )
+    model = AZDirichletNet(AZDirichletNetConfig(channels=8, blocks=1), 10, (3, 3, 4), num_outcomes=3, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(0))
 
     assert model.q_dir_linear.kernel[...].shape == (3 * 3 * 3, 8)
     assert model.q_dir_out.kernel[...].shape == (8, 10 * 3)
@@ -252,11 +202,7 @@ def test_az_dirichlet_q_heads_use_az_style_flattened_board_hidden_layer():
 def test_build_model_supports_az_dirichlet_for_go_wdl3():
     config = Config(
         env=EnvConfig(id="go", board_size=8, num_outcomes=None),
-        model=ModelConfig(
-            network=Network.aznet_dirichlet,
-            num_channels=8,
-            num_layers=1,
-        ),
+        model=ModelConfig(network=Network.aznet_dirichlet, aznet_dirichlet=AZDirichletNetConfig(channels=8, blocks=1)),
         search=SearchConfig(kind=SearchKind.dirichlet_thompson),
     )
 
@@ -278,12 +224,7 @@ def test_build_model_passes_az_direct_log_concentration_configuration():
             board_size=9,
             num_outcomes=2,
         ),
-        model=ModelConfig(
-            network=Network.aznet_dirichlet,
-            num_channels=8,
-            num_layers=1,
-            dirichlet_initial_concentration=3.1,
-        ),
+        model=ModelConfig(network=Network.aznet_dirichlet, aznet_dirichlet=AZDirichletNetConfig(channels=8, blocks=1, dirichlet_head=DirichletHeadConfig(initial_concentration=3.1))),
         search=SearchConfig(kind=SearchKind.dirichlet_thompson),
     )
     config.training.regularization.dirichlet_concentration_clip = 16.0
@@ -304,11 +245,7 @@ def test_build_model_passes_az_direct_log_concentration_configuration():
 def test_dirichlet_thompson_null_hex_outcomes_builds_legacy_two_outcome_head():
     config = Config(
         env=EnvConfig(id="hex", num_outcomes=None),
-        model=ModelConfig(
-            network=Network.boardlaw_dirichlet,
-            num_channels=16,
-            num_layers=2,
-        ),
+        model=ModelConfig(network=Network.boardlaw_dirichlet, boardlaw_dirichlet=BoardlawDirichletConfig(channels=16, blocks=2)),
         search=SearchConfig(kind=SearchKind.dirichlet_thompson),
     )
 
@@ -326,13 +263,7 @@ def test_dirichlet_thompson_null_hex_outcomes_builds_legacy_two_outcome_head():
 def test_legacy_random_head_initialization_uses_active_direct_transform():
     config = Config(
         env=EnvConfig(id="hex", num_outcomes=2),
-        model=ModelConfig(
-            network=Network.boardlaw_dirichlet,
-            num_channels=16,
-            num_layers=2,
-            legacy_dirichlet_head_init=True,
-            rezero_kernel_init=RezeroKernelInit.orthogonal,
-        ),
+        model=ModelConfig(network=Network.boardlaw_dirichlet, boardlaw_dirichlet=BoardlawDirichletConfig(channels=16, blocks=2, legacy_dirichlet_head_init=True, rezero_kernel_init=RezeroKernelInit.orthogonal)),
         search=SearchConfig(kind=SearchKind.dirichlet_thompson),
     )
     model = build_model(
@@ -351,20 +282,8 @@ def test_legacy_random_head_initialization_uses_active_direct_transform():
 
 def test_scalar_policy_heads_initialize_to_uniform_logits():
     obs = jnp.ones((2, 3, 3, 4))
-    az_model = AZNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_channels=8,
-        num_blocks=1,
-        rngs=nnx.Rngs(0),
-    )
-    boardlaw_model = BoardlawNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        width=16,
-        depth=1,
-        rngs=nnx.Rngs(1),
-    )
+    az_model = AZNet(AZNetConfig(channels=8, blocks=1), 10, (3, 3, 4), nnx.Rngs(0))
+    boardlaw_model = BoardlawNet(BoardlawConfig(channels=16, blocks=1), 10, (3, 3, 4), nnx.Rngs(1))
 
     az_logits, _ = az_model(obs, train=False)
     boardlaw_logits, _ = boardlaw_model(obs, train=False)
@@ -375,21 +294,8 @@ def test_scalar_policy_heads_initialize_to_uniform_logits():
 
 def test_policy_value_adapter_supports_scalar_and_dirichlet_boardlaw():
     obs = jnp.zeros((2, 3, 3, 4))
-    scalar_model = BoardlawNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        width=16,
-        depth=1,
-        rngs=nnx.Rngs(1),
-    )
-    dirichlet_model = BoardlawDirichletNet(
-        num_actions=10,
-        observation_shape=(3, 3, 4),
-        num_outcomes=2,
-        width=16,
-        depth=1,
-        rngs=nnx.Rngs(2),
-    )
+    scalar_model = BoardlawNet(BoardlawConfig(channels=16, blocks=1), 10, (3, 3, 4), nnx.Rngs(1))
+    dirichlet_model = BoardlawDirichletNet(BoardlawDirichletConfig(channels=16, blocks=1), 10, (3, 3, 4), num_outcomes=2, dirichlet_concentration_clip=8.0, rngs=nnx.Rngs(2))
 
     scalar_logits, scalar_value = policy_value_from_output(scalar_model(obs, train=False))
     dirichlet_output = dirichlet_model(obs, train=False)

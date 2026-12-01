@@ -8,7 +8,8 @@ defaults:
   - _self_
 
 model:
-  fp8_training: true
+  aznet_binned:
+    fp8_training: true
 
 selfplay:
   batch_size: 2048

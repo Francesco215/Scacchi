@@ -26,10 +26,12 @@ from scacchi.native_binned.search import empty_fast_tree_carry, fused_fast_searc
 from scacchi.network import AZBinnedNet, AZKataTransformerBinnedNet
 from scacchi.play_search import make_search_player
 from scacchi.types import (
+    AZBinnedNetConfig,
     ActionCommitmentConfig,
     BinConfig,
     BinnedFastSearchConfig,
     BinnedThompsonSearchConfig,
+    KataTransformerConfig,
     SearchConfig,
     SearchKind,
 )
@@ -50,20 +52,8 @@ needs_kernel = pytest.mark.skipif(not _kernel_available(), reason="needs a CUDA 
 
 def _make_kata_tf(side: int, *, num_blocks: int = 4, ffn: int = 512, seed: int = 0):
     env = make_env("hex", side)
-    model = AZKataTransformerBinnedNet(
-        env.num_actions,
-        env.observation_shape,
-        num_channels=192,
-        num_blocks=num_blocks,
-        ffn_channels=ffn,
-        num_heads=6,
-        inner_blocks=1,
-        qk_norm=True,
-        bins=BinConfig(count=9),
-        dtype=jnp.bfloat16,
-        canonicalize_hex_color=True,
-        rngs=nnx.Rngs(seed),
-    )
+    config = KataTransformerConfig(channels=192, blocks=num_blocks, ffn_channels=ffn, heads=6, inner_blocks=1, qk_norm=True, bins=BinConfig(count=9), compute_dtype="bfloat16", canonicalize_hex_color=True)
+    model = AZKataTransformerBinnedNet(config, env.num_actions, env.observation_shape, nnx.Rngs(seed))
     k = jax.random.PRNGKey(seed + 101)
     model.policy_q_head.policy_conv.kernel[...] = (
         jax.random.normal(k, model.policy_q_head.policy_conv.kernel[...].shape) * 0.2
@@ -248,8 +238,7 @@ def test_sm120_full_and_compact_share_packed_layout(side):
 
 def test_sm120_search_rejects_resnet():
     env = make_env("hex", 5)
-    model = AZBinnedNet(env.num_actions, env.observation_shape, num_channels=128,
-                        num_blocks=6, dtype=jnp.bfloat16, bins=BinConfig(count=9), rngs=nnx.Rngs(0))
+    model = AZBinnedNet(AZBinnedNetConfig(channels=128, blocks=6, compute_dtype="bfloat16", bins=BinConfig(count=9)), env.num_actions, env.observation_shape, nnx.Rngs(0))
     cfg = SearchConfig(kind=SearchKind.binned_thompson,
                        binned_thompson=BinnedThompsonSearchConfig(network_kernel="mxfp8"))
     with pytest.raises(ValueError, match="mxfp8 requires a supported flat AZKataTransformerBinnedNet"):

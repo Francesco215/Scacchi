@@ -27,7 +27,7 @@ def test_go9_binned_config_selects_binary_outcomes():
     assert config.env.id == "go_9x9"
     assert config.env.resolved_num_outcomes() == 2
     assert config.model.network == "aznet_kata_conv"
-    assert config.model.bins.count == 9
+    assert config.model.aznet_kata_conv.bins.count == 9
     assert config.training.symmetry is True
     assert config.eval.baseline == "pgx"
     assert config.eval.baseline_id == "go_9x9_v0"
@@ -38,7 +38,7 @@ def test_go9_sm120_recipe_uses_signed_int8_for_updates_and_search():
     with hydra.initialize_config_dir(version_base=None, config_dir=cfg_dir):
         config = load_config(hydra.compose(config_name="go9_katatf_sm120"))
 
-    assert config.model.transformer_training_kernel == "int8"
+    assert config.model.aznet_kata_transformer.training_kernel == "int8"
     assert config.selfplay.search.binned_thompson.network_kernel == "int8"
     assert config.eval.player_search.binned_thompson.network_kernel == "int8"
     assert config.training.learning_rate == 5e-5
@@ -121,8 +121,8 @@ def test_go9_kataconv_training_iteration_smoke():
         cfg = hydra.compose(
             config_name="go9_kataconv",
             overrides=[
-                "model.num_channels=32",
-                "model.num_layers=2",
+                "model.aznet_kata_conv.channels=32",
+                "model.aznet_kata_conv.blocks=2",
                 "selfplay.batch_size=16",
                 "selfplay.max_num_steps=2",
                 "selfplay.search.binned_thompson.num_simulations=4",
@@ -174,7 +174,7 @@ def test_go9_katatf_int8_megakernel_matches_jax_bf16():
 
     ref = model(st.observation, train=False)
     packed = pack_kata_tf(model, "int8")
-    lg, vp, qp = apply_kata_tf(packed, st.observation, env.num_actions, config.model.bins.count)
+    lg, vp, qp = apply_kata_tf(packed, st.observation, env.num_actions, config.model.aznet_kata_transformer.bins.count)
 
     v_err = float(jnp.max(jnp.abs(vp - ref.value_probs)))
     q_err = float(jnp.max(jnp.abs(qp - ref.action_probs)))

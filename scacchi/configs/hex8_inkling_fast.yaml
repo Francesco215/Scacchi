@@ -13,16 +13,21 @@ run:
 
 model:
   network: aznet_inkling
-  num_channels: 192
-  num_layers: 4
-  compute_dtype: bfloat16
-  fp8_training: false
-  canonicalize_hex_color: true
-  transformer_heads: 6
-  transformer_ffn_channels: 512
-  inkling_kv_heads: 2
-  inkling_passes: 1
-  inkling_layers_per_block: 2
+  aznet_inkling:
+    channels: 192
+    blocks: 4
+    layers_per_block: 2
+    passes: 1
+    ffn_channels: 512
+    heads: 6
+    kv_heads: 2
+    gate_rank: 32
+    infer_chunk_size: 512
+    compute_dtype: bfloat16
+    fp8_training: false
+    canonicalize_hex_color: true
+    bins:
+      count: 9
 
 selfplay:
   batch_size: 2048
