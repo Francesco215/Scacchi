@@ -251,7 +251,7 @@ def test_az_dirichlet_q_heads_use_az_style_flattened_board_hidden_layer():
 
 def test_build_model_supports_az_dirichlet_for_go_wdl3():
     config = Config(
-        env=EnvConfig(id="go", board_size=8, num_outcomes=None),
+        env=EnvConfig(id="go", board_size=8, num_outcomes=3),
         model=ModelConfig(
             network=Network.aznet_dirichlet,
             num_channels=8,

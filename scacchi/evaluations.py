@@ -146,6 +146,10 @@ def make_mcts_evaluate(
             rng_key,
             batch_size=eval_batch_size,
             parallel=parallel,
+            stratified_eval=bool(
+                getattr(config.eval, "stratified_eval", False)
+                or getattr(config.eval, "stratified_hex", False)
+            ),
         )
         return assert_batch_axis_sharded(
             metrics.returns,

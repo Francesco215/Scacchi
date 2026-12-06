@@ -1,0 +1,100 @@
+# Go 9x9 (komi=7.5, binary 2-outcome) with 1D K=9 binned beliefs + KataGo ConvNet
+# (AZKataConvBinnedNet, 6B x 128), CUDA weighted-sum backup, exact D_4 (8x) dihedral
+# symmetry, batched Muon + weight decay, and stratified eval vs PGX go_9x9_v0.
+# Usage: python -m scacchi.train --config-name go9_kataconv
+
+defaults:
+  - algorithm: binned
+  - _self_
+
+run:
+  seed: 0
+  max_num_iters: 800
+
+env:
+  id: go_9x9
+  num_outcomes: 2
+
+model:
+  network: aznet_kata_conv
+  num_channels: 128
+  num_layers: 6
+  compute_dtype: bfloat16
+  fp8_training: false
+  canonicalize_hex_color: false
+
+selfplay:
+  batch_size: 2048
+  max_num_steps: 16
+  persistent_envs: true
+  action_commitment:
+    kind: posterior_sample
+    posterior_update: null
+    posterior_sample_temperature: 1.0
+  search:
+    kind: binned_thompson
+    binned_thompson:
+      num_simulations: 32
+      max_depth: 32
+      root_policy_support: search_evidence
+      policy_target_temperature: 1.0
+      search_kernel: cuda
+      network_kernel: xla
+
+training:
+  batch_size: 1024
+  max_updates_per_iter: null
+  learning_rate: 1e-3
+  lr_decay_after_iters: null
+  lr_decay_factor: 1.0
+  grad_clip_norm: 1.0
+  muon_weight_decay: 0.02
+  lazy_minibatches: true
+  last_step_diagnostics_only: true
+  symmetry_d4: true
+  symmetry_epochs: 4
+  losses:
+    policy_weight: 1.0
+    value_dir_kl_weight: 1.0
+    q_dir_kl_weight: 1.0
+    value_outcome_weight: 0.0
+    q_outcome_weight: 0.0
+    q_supervision:
+      action_set: positive_search_evidence_or_solved
+      reduction: mean_over_selected_state_action_pairs
+    dirichlet_loss_mode: full
+    loss_mask_mode: search
+    terminal_edge_targets: true
+    terminal_parent_targets: true
+    policy_target_mode: search
+  regularization:
+    dirichlet_concentration_clip: 16.0
+
+eval:
+  interval: 20
+  batch_size: 256
+  stratified_eval: true
+  baseline: pgx
+  baseline_id: go_9x9_v0
+  player_action_commitment:
+    kind: posterior_argmax
+    posterior_update: null
+  baseline_action_commitment:
+    kind: search_action
+  baseline_search:
+    kind: gumbel
+    gumbel:
+      num_simulations: 32
+      gumbel_scale: 1.0
+
+checkpointing:
+  max_to_keep: 2
+  save_interval_steps: 100
+  directory: checkpoints/go9_kataconv_d4x4_seed0
+
+logging:
+  interval: 1
+  jsonl_path: outputs/go9_kataconv_d4x4/history.jsonl
+  wandb:
+    enabled: true
+    project: scacchi-az

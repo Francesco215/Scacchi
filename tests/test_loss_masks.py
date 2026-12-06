@@ -26,6 +26,7 @@ from scacchi.play_search import PosteriorPrediction, PosteriorTargets, TargetMet
 from scacchi.dirichlet_q_search import QSupervision
 from scacchi.types import (
     Config,
+    EnvConfig,
     ModelConfig,
     Network,
     SelfplayConfig,
@@ -45,6 +46,7 @@ def _batch_mesh():
 
 def _loss_config(
     *,
+    num_outcomes: int = 3,
     max_num_steps: int = 1,
     policy_loss_weight: float = 1.0,
     value_dir_kl_weight: float = 0.0,
@@ -57,6 +59,7 @@ def _loss_config(
     terminal_parent_targets: bool = False,
 ) -> Config:
     return Config(
+        env=EnvConfig(num_outcomes=num_outcomes),
         model=ModelConfig(network=Network.boardlaw_dirichlet),
         selfplay=SelfplayConfig(max_num_steps=max_num_steps),
         training=TrainingConfig(
