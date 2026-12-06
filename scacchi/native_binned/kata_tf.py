@@ -10,6 +10,14 @@ import jax.numpy as jnp
 import numpy as np
 
 from .network import PositionCache
+from .sm120 import (
+    KATA_TF_SM120_BCHUNK,
+    SM120_MODES,
+    PackedKataTfSm120,
+    apply_kata_tf_sm120,
+    apply_kata_tf_sm120_compact,
+    pack_kata_tf_sm120,
+)
 
 KATA_TF_CH = 192
 KATA_TF_HEADS = 6
@@ -18,7 +26,7 @@ KATA_TF_HEAD_DIM = 32
 
 class PackedKataTf(NamedTuple):
     # Keep ONLY JAX arrays in NamedTuple so it is a valid JAX pytree (31 buffers).
-    stem_w: jax.Array          # [192, 27] bf16
+    stem_w: jax.Array          # [9 * stem_in, 192] bf16
     stem_b: jax.Array          # [192] f32
     attn_norm_sb: jax.Array    # [L, 2, 192] f32
     ffn_norm_sb: jax.Array     # [L, 2, 192] f32
@@ -58,7 +66,10 @@ def supports_kata_tf(model) -> bool:
         return False
     if model.num_channels != KATA_TF_CH or model.dtype != jnp.bfloat16:
         return False
-    if model.bins is None or model.bins.count > 16 or not model.canonicalize_hex_color:
+    if model.bins is None or model.bins.count > 16:
+        return False
+    stem_in = int(model.conv.kernel[...].shape[2])
+    if not (1 <= stem_in <= 32):
         return False
     if not (3 <= model.height <= 11 and model.height == model.width):
         return False
@@ -106,7 +117,7 @@ def pack_kata_tf(model, kernel: str = "int8") -> PackedKataTf:
     if not supports_kata_tf(model):
         raise ValueError("Model is not supported by the native KataTransformer INT8 kernel")
 
-    stem_w = jnp.asarray(model.conv.kernel[...], dtype=jnp.float32).reshape((27, KATA_TF_CH)).T.astype(jnp.bfloat16)
+    stem_w = jnp.asarray(model.conv.kernel[...], dtype=jnp.float32).reshape((-1, KATA_TF_CH)).astype(jnp.bfloat16)
     stem_b = jnp.asarray(model.conv.bias[...], dtype=jnp.float32)
 
     attn_norm_list, ffn_norm_list, qk_norm_list, rope_list = [], [], [], []
@@ -345,14 +356,38 @@ def apply_kata_tf_compact(
 
 
 def make_kata_tf_evaluator(model, kernel: str = "int8"):
-    """`play_search.make_evaluator` for flat `AZKataTransformerBinnedNet` with the INT8 megakernel."""
+    """`play_search.make_evaluator` for flat `AZKataTransformerBinnedNet` (INT8 or SM 12.0a NVFP4/MXFP8)."""
     from .. import binned
     from ..play_search import EvaluatorOutput
 
-    packed = pack_kata_tf(model, kernel)
     support = jnp.asarray(binned.support(model.bins))
     num_actions = int(model.num_actions)
     atoms = int(model.bins.count)
+
+    if kernel in SM120_MODES:
+        packed = pack_kata_tf_sm120(model, kernel)
+        stem_in = int(model.conv.kernel[...].shape[2])
+        meta_static = (*SM120_MODES[kernel], stem_in)
+
+        def evaluator(observation):
+            logits, value_probs, action_probs = apply_kata_tf_sm120(
+                packed, observation, num_actions, atoms, meta_static=meta_static
+            )
+            return EvaluatorOutput(
+                logits=logits,
+                value=2.0 * binned.mean(value_probs, support) - 1.0,
+                alpha_v=value_probs,
+                alpha_q=action_probs,
+                support=support,
+            )
+
+        evaluator.packed = packed  # type: ignore[attr-defined]
+        evaluator.meta_static = meta_static  # type: ignore[attr-defined]
+        evaluator.kernel = kernel  # type: ignore[attr-defined]
+        evaluator.support = support  # type: ignore[attr-defined]
+        return evaluator
+
+    packed = pack_kata_tf(model, kernel)
 
     def evaluator(observation):
         logits, value_probs, action_probs = apply_kata_tf(packed, observation, num_actions, atoms)

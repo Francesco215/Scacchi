@@ -21,6 +21,8 @@ INKLING_NETWORK_TARGET = "scacchi_inkling_network"
 INKLING_COMPACT_TARGET = "scacchi_inkling_network_compact"
 KATA_TF_NETWORK_TARGET = "scacchi_kata_tf_network"
 KATA_TF_COMPACT_TARGET = "scacchi_kata_tf_network_compact"
+KATA_TF_SM120_NETWORK_TARGET = "scacchi_kata_tf_sm120_network"
+KATA_TF_SM120_COMPACT_TARGET = "scacchi_kata_tf_sm120_network_compact"
 HERE = Path(__file__).parent
 SOURCES = [
     HERE / "backup.cu",
@@ -28,6 +30,7 @@ SOURCES = [
     HERE / "network.cu",
     HERE / "inkling_network.cu",
     HERE / "kata_tf_network.cu",
+    HERE / "sm120" / "kata_tf_network.cu",
 ]
 HEADERS = [
     HERE / "backup_lane.cuh",
@@ -37,6 +40,8 @@ HEADERS = [
     HERE / "conv_board_int8.cuh",
     HERE / "inkling_mma.cuh",
     HERE / "kata_tf_board_int8.cuh",
+    HERE / "sm120" / "mxfp.cuh",
+    HERE / "sm120" / "kata_tf.cuh",
 ]
 REPO = Path(__file__).resolve().parents[2]
 FLAGS = ["-std=c++17", "-O3", "--shared", "-Xcompiler", "-fPIC", "-lineinfo", "-Xptxas", "-v"]
@@ -75,7 +80,11 @@ def compute_capability() -> str:
     import jax
 
     capability = jax.devices()[0].compute_capability
-    return capability.replace(".", "")
+    arch = capability.replace(".", "")
+    # Enable architecture-accelerated block-scaled FP4/MXFP8 instructions on Blackwell (SM 10.0+/12.0+).
+    if arch.isdigit() and int(arch) >= 100:
+        return f"{arch}a"
+    return arch
 
 
 def fingerprint(nvcc: Path, arch: str) -> str:
@@ -100,7 +109,7 @@ def build() -> Path:
     temporary = directory / f"native_binned.{os.getpid()}.so"
     command = [
         str(nvcc), *FLAGS, f"-gencode=arch=compute_{arch},code=sm_{arch}",
-        f"-I{jax.ffi.include_dir()}", f"-I{cuda_include(nvcc)}",
+        f"-I{HERE}", f"-I{jax.ffi.include_dir()}", f"-I{cuda_include(nvcc)}",
         *shlex.split(os.environ.get("NVCC_EXTRA", "")),
         *(str(source) for source in SOURCES), "-o", str(temporary),
     ]
@@ -208,3 +217,31 @@ def register_kata_tf_compact() -> str:
     library = load_library()
     jax.ffi.register_ffi_target(KATA_TF_COMPACT_TARGET, jax.ffi.pycapsule(library.ScacchiKataTfNetworkCompact), platform="CUDA", api_version=1)
     return KATA_TF_COMPACT_TARGET
+
+
+@lru_cache(maxsize=1)
+def register_kata_tf_sm120_network() -> str:
+    import jax
+
+    library = load_library()
+    jax.ffi.register_ffi_target(
+        KATA_TF_SM120_NETWORK_TARGET,
+        jax.ffi.pycapsule(library.ScacchiKataTfSm120Network),
+        platform="CUDA",
+        api_version=1,
+    )
+    return KATA_TF_SM120_NETWORK_TARGET
+
+
+@lru_cache(maxsize=1)
+def register_kata_tf_sm120_compact() -> str:
+    import jax
+
+    library = load_library()
+    jax.ffi.register_ffi_target(
+        KATA_TF_SM120_COMPACT_TARGET,
+        jax.ffi.pycapsule(library.ScacchiKataTfSm120NetworkCompact),
+        platform="CUDA",
+        api_version=1,
+    )
+    return KATA_TF_SM120_COMPACT_TARGET

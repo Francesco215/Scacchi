@@ -100,8 +100,10 @@ class EvalBaseline(StrEnum):
     random = "random"
 
 
-def _require_ge(name: str, value: int | None, minimum: int) -> None:
-    if value is not None and value < minimum:
+def _require_ge(name: str, value: float | int | None, minimum: float | int) -> None:
+    if value is not None and (
+        not math.isfinite(float(value)) or value < minimum
+    ):
         raise ValueError(f"{name} must be >= {minimum}; got {value}.")
 
 
@@ -127,7 +129,9 @@ class EnvConfig:
     def resolved_num_outcomes(self) -> int:
         if self.num_outcomes is not None:
             return int(self.num_outcomes)
-        return 2 if self.id == "hex" else 3
+        if self.id == "hex" or self.id == "go" or self.id.startswith("go_"):
+            return 2
+        return 3
 
 
 @dataclass
@@ -425,8 +429,23 @@ class BinnedThompsonSearchConfig:
             raise ValueError("search.binned_thompson.early_stop_evpi must be in [0, 1]")
         if not (0.0 < float(self.playout_cap_prob) <= 1.0):
             raise ValueError("search.binned_thompson.playout_cap_prob must be in (0, 1]")
-        if self.network_kernel not in {"xla", "cuda", "fp8", "int8", "int8_14"}:
-            raise ValueError("search.binned_thompson.network_kernel must be xla, cuda, fp8, int8 or int8_14")
+        if self.network_kernel not in {
+            "xla",
+            "cuda",
+            "fp8",
+            "int8",
+            "int8_14",
+            "mxfp8",
+            "nvfp4",
+            "nvfp4_rtn",
+            "nvfp4_ffn",
+            "nvfp4_l3",
+            "nvfp4_ffn_l3",
+        }:
+            raise ValueError(
+                "search.binned_thompson.network_kernel must be xla, cuda, fp8, int8, int8_14, "
+                "mxfp8, nvfp4, nvfp4_rtn, nvfp4_ffn, nvfp4_l3 or nvfp4_ffn_l3"
+            )
         if self.search_kernel not in {"auto", "fused", "cuda", "xla"}:
             raise ValueError("search.binned_thompson.search_kernel must be auto, fused, cuda or xla")
 
@@ -605,6 +624,7 @@ class TrainingConfig:
     grad_clip_norm: float | None = None
     muon_weight_decay: float = 0.0
     symmetry_rot180: bool = False
+    symmetry_d4: bool = False
     symmetry_epochs: int = 1
     lazy_minibatches: bool = False
     last_step_diagnostics_only: bool = False
@@ -629,6 +649,7 @@ class EvalConfig:
     interval: int = 5
     batch_size: int = 16
     stratified_hex: bool = False
+    stratified_eval: bool = False
     player_search: SearchConfig = field(default_factory=SearchConfig)
     baseline_search: SearchConfig = field(default_factory=SearchConfig)
     player_action_commitment: ActionCommitmentConfig = field(

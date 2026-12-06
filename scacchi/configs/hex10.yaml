@@ -1,0 +1,22 @@
+# Hex 10 run against the 10_reference checkpoint. The shared recipe lives in hex.yaml.
+
+defaults:
+  - hex
+  - _self_
+
+run:
+  max_num_iters: 300
+
+env:
+  board_size: 10
+
+selfplay:
+  max_num_steps: 100
+
+eval:
+  checkpoint_path: checkpoints/10_reference
+
+checkpointing:
+  max_to_keep: 0
+  save_interval_steps: 5
+  directory: checkpoints/hex10_aznet_dirichlet_c128_l6_seed0

@@ -62,6 +62,7 @@ third_party/
 # Local coding-agent configuration
 .agents/
 .codex/
+.claude/worktrees/
 
 # Translations
 *.mo

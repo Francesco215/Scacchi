@@ -77,11 +77,14 @@ struct KataTfParams {
   int max_boards;
   int side;
   int cells;
+  int in_ch;
+  int stem_in;
+  int canon_hex;
   int A;
   int K;
   int L;
   int FFN;
-  const __nv_bfloat16* stem_w;  // [192, 27]
+  const __nv_bfloat16* stem_w;  // [9 * stem_in, 192]
   const float* stem_b;          // [192]
   const float* attn_norm_sb;    // [L, 2, 192]
   const float* ffn_norm_sb;     // [L, 2, 192]
@@ -613,16 +616,27 @@ __global__ void __launch_bounds__(256, 2) kata_tf_board_int8_kernel_1h(
   };
 
   for (int board = blockIdx.x; board < active_boards; board += gridDim.x) {
-    const uint8_t* obs_b = P.obs + (size_t)board * cells * 4;
-    const bool is_white = obs_b[2] != 0;
+    const uint8_t* obs_b = P.obs + (size_t)board * cells * P.in_ch;
+    const bool is_white = P.canon_hex ? (obs_b[2] != 0) : false;
 
     // ---- 1. Stem 3x3 -> X_smem (100% SMEM-resident) + Layer-0 attn_norm -> act_s8 ----
     {
-      constexpr int WS_STRIDE = K_C + 4;
-      float* ws = reinterpret_cast<float*>(smem_raw + ROWS * K_C * 2);  // 21,168 B at 24,576
-      for (int idx = tid; idx < 27 * K_C; idx += 256) {
-        const int n = idx / 27, k = idx - n * 27;
-        ws[k * WS_STRIDE + n] = __bfloat162float(P.stem_w[idx]);
+      uint32_t* obs_mask = reinterpret_cast<uint32_t*>(smem_raw + ROWS * K_C * 2);  // 512 B at 24,576
+      if (tid < cells) {
+        const int y = (int)cell_y[tid], x = (int)cell_x[tid];
+        uint32_t m = 0u;
+        if (P.canon_hex) {
+          const int sy = is_white ? x : y, sx = is_white ? y : x;
+          const uint32_t o = *reinterpret_cast<const uint32_t*>(obs_b + (sy * side + sx) * 4);
+          m = ((o & 0xffu) ? 1u : 0u) | (((o >> 8) & 0xffu) ? 2u : 0u) | 4u;
+        } else {
+          const uint8_t* p = obs_b + tid * P.in_ch;
+          m = 1u << P.in_ch;  // on_board = 1.0
+          for (int c = 0; c < P.in_ch; ++c) {
+            if (p[c]) m |= (1u << c);
+          }
+        }
+        obs_mask[tid] = m;
       }
       __syncthreads();
 
@@ -643,30 +657,15 @@ __global__ void __launch_bounds__(256, 2) kata_tf_board_int8_kernel_1h(
             const int xx = x + dx;
             if (xx < 0 || xx >= side) continue;
             const int t = (dy + 1) * 3 + (dx + 1);
-            const int sy = is_white ? xx : yy;
-            const int sx = is_white ? yy : xx;
-            const uint32_t o = *reinterpret_cast<const uint32_t*>(obs_b + (sy * side + sx) * 4);
-            const bool ch0 = (o & 0xffu) != 0u;
-            const bool ch1 = ((o >> 8) & 0xffu) != 0u;
-            const float2* w2 = reinterpret_cast<const float2*>(ws + (t * 3 + 2) * WS_STRIDE);
-#pragma unroll
-            for (int j = 0; j < 3; ++j) {
-              const float2 wv = w2[j * 32 + lane];
-              acc[j].x += wv.x; acc[j].y += wv.y;
-            }
-            if (ch0) {
-              const float2* w0 = reinterpret_cast<const float2*>(ws + (t * 3 + 0) * WS_STRIDE);
+            uint32_t m = obs_mask[yy * side + xx];
+            while (m) {
+              const int c = __ffs(m) - 1;
+              m &= m - 1u;
+              const __nv_bfloat162* w2 = reinterpret_cast<const __nv_bfloat162*>(
+                  P.stem_w + (size_t)(t * P.stem_in + c) * K_C);
 #pragma unroll
               for (int j = 0; j < 3; ++j) {
-                const float2 wv = w0[j * 32 + lane];
-                acc[j].x += wv.x; acc[j].y += wv.y;
-              }
-            }
-            if (ch1) {
-              const float2* w1 = reinterpret_cast<const float2*>(ws + (t * 3 + 1) * WS_STRIDE);
-#pragma unroll
-              for (int j = 0; j < 3; ++j) {
-                const float2 wv = w1[j * 32 + lane];
+                const float2 wv = __bfloat1622float2(w2[j * 32 + lane]);
                 acc[j].x += wv.x; acc[j].y += wv.y;
               }
             }
@@ -1556,16 +1555,27 @@ __global__ void __launch_bounds__(256, 2) kata_tf_board_int8_kernel_2h(
   };
 
   for (int board = blockIdx.x; board < active_boards; board += gridDim.x) {
-    const uint8_t* obs_b = P.obs + (size_t)board * cells * 4;
-    const bool is_white = obs_b[2] != 0;
+    const uint8_t* obs_b = P.obs + (size_t)board * cells * P.in_ch;
+    const bool is_white = P.canon_hex ? (obs_b[2] != 0) : false;
 
     // ---- 1. Stem 3x3 -> L2 my_X + Layer-0 attn_norm -> L2 my_act_s8 ----
     {
-      constexpr int WS_STRIDE = K_C + 4;
-      float* ws = reinterpret_cast<float*>(smem_raw);  // 21,168 B
-      for (int idx = tid; idx < 27 * K_C; idx += 256) {
-        const int n = idx / 27, k = idx - n * 27;
-        ws[k * WS_STRIDE + n] = __bfloat162float(P.stem_w[idx]);
+      uint32_t* obs_mask = reinterpret_cast<uint32_t*>(smem_raw);  // 512 B
+      if (tid < cells) {
+        const int y = (int)cell_y[tid], x = (int)cell_x[tid];
+        uint32_t m = 0u;
+        if (P.canon_hex) {
+          const int sy = is_white ? x : y, sx = is_white ? y : x;
+          const uint32_t o = *reinterpret_cast<const uint32_t*>(obs_b + (sy * side + sx) * 4);
+          m = ((o & 0xffu) ? 1u : 0u) | (((o >> 8) & 0xffu) ? 2u : 0u) | 4u;
+        } else {
+          const uint8_t* p = obs_b + tid * P.in_ch;
+          m = 1u << P.in_ch;  // on_board = 1.0
+          for (int c = 0; c < P.in_ch; ++c) {
+            if (p[c]) m |= (1u << c);
+          }
+        }
+        obs_mask[tid] = m;
       }
       __syncthreads();
 
@@ -1587,30 +1597,15 @@ __global__ void __launch_bounds__(256, 2) kata_tf_board_int8_kernel_2h(
             const int xx = x + dx;
             if (xx < 0 || xx >= side) continue;
             const int t = (dy + 1) * 3 + (dx + 1);
-            const int sy = is_white ? xx : yy;
-            const int sx = is_white ? yy : xx;
-            const uint32_t o = *reinterpret_cast<const uint32_t*>(obs_b + (sy * side + sx) * 4);
-            const bool ch0 = (o & 0xffu) != 0u;
-            const bool ch1 = ((o >> 8) & 0xffu) != 0u;
-            const float2* w2 = reinterpret_cast<const float2*>(ws + (t * 3 + 2) * WS_STRIDE);
-#pragma unroll
-            for (int j = 0; j < 3; ++j) {
-              const float2 wv = w2[j * 32 + lane];
-              acc[j].x += wv.x; acc[j].y += wv.y;
-            }
-            if (ch0) {
-              const float2* w0 = reinterpret_cast<const float2*>(ws + (t * 3 + 0) * WS_STRIDE);
+            uint32_t m = obs_mask[yy * side + xx];
+            while (m) {
+              const int c = __ffs(m) - 1;
+              m &= m - 1u;
+              const __nv_bfloat162* w2 = reinterpret_cast<const __nv_bfloat162*>(
+                  P.stem_w + (size_t)(t * P.stem_in + c) * K_C);
 #pragma unroll
               for (int j = 0; j < 3; ++j) {
-                const float2 wv = w0[j * 32 + lane];
-                acc[j].x += wv.x; acc[j].y += wv.y;
-              }
-            }
-            if (ch1) {
-              const float2* w1 = reinterpret_cast<const float2*>(ws + (t * 3 + 1) * WS_STRIDE);
-#pragma unroll
-              for (int j = 0; j < 3; ++j) {
-                const float2 wv = w1[j * 32 + lane];
+                const float2 wv = __bfloat1622float2(w2[j * 32 + lane]);
                 acc[j].x += wv.x; acc[j].y += wv.y;
               }
             }

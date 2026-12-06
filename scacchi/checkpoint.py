@@ -463,7 +463,13 @@ def from_pretrained(
         meta_restored = manager.restore(
             step, args=ocp.args.Composite(meta=ocp.args.JsonRestore())
         )
-        config = _load_checkpoint_config(meta_restored["meta"]["config"])
+        raw_config = copy.deepcopy(meta_restored["meta"]["config"])
+        # The loss mask only shapes training targets, not the network, so a
+        # checkpoint trained with a now-rejected mask can still serve as an opponent.
+        losses = (raw_config.get("training") or {}).get("losses")
+        if isinstance(losses, dict) and "loss_mask_mode" in losses:
+            losses["loss_mask_mode"] = "search"
+        config = _load_checkpoint_config(raw_config)
         model = build_model(
             config,
             num_actions=env.num_actions,
